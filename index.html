@@ -1,0 +1,1324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTG Card Scanner</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b23; --panel2: #1c2330; --line: #2a3342;
+    --text: #e6ebf2; --dim: #8a97a8; --accent: #f5b43f; --ok: #4fbf7a;
+    --warn: #e2a33b; --bad: #e0615c; --card-img: #111418;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 14px 22px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); flex: 0 0 auto; }
+  .dot.ok { background: var(--ok); }
+  #status { font-size: 12.5px; color: var(--dim); }
+  #speedTarget {
+    color: var(--ok); border: 1px solid var(--ok); border-radius: 6px;
+    padding: 2px 8px; font: 11px ui-monospace, Consolas, monospace;
+  }
+  .spacer { flex: 1; }
+  main {
+    display: grid; grid-template-columns: 460px 1fr; gap: 18px;
+    padding: 18px 22px; max-width: 1400px; margin: 0 auto;
+  }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; overflow: hidden;
+  }
+  .panel h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px;
+    color: var(--dim); margin: 0; padding: 10px 14px;
+    border-bottom: 1px solid var(--line); background: var(--panel2);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .history-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .history-actions button {
+    padding: 4px 9px; border-radius: 5px; font-size: 10px;
+    text-transform: uppercase; letter-spacing: .5px;
+  }
+  #clearHistoryBtn { color: var(--bad); border-color: #6f3b3b; }
+  .live-wrap { position: relative; background: #000; }
+  #live { display: block; width: 100%; height: auto; min-height: 260px; background: #000; }
+  #sceneOverlay {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .hud {
+    position: absolute; left: 8px; top: 8px; display: flex; gap: 6px;
+    font-size: 11px; font-family: ui-monospace, Consolas, monospace;
+  }
+  .chip {
+    background: rgba(10,12,16,.78); border: 1px solid var(--line);
+    padding: 2px 8px; border-radius: 5px; color: var(--dim);
+  }
+  .chip.on { color: var(--ok); border-color: var(--ok); }
+  .camera-controls {
+    display: flex; gap: 8px; padding: 10px 12px 0; align-items: center;
+  }
+  #cameraSelect {
+    min-width: 0; flex: 1; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 7px; padding: 8px;
+  }
+  #enableCameraBtn { padding: 8px 12px; white-space: nowrap; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; }
+  .scanner-log-wrap {
+    margin: 0 12px 12px; border: 1px solid var(--line); border-radius: 8px;
+    overflow: hidden; background: #0b0e13;
+  }
+  .scanner-log-head {
+    display: flex; align-items: center; padding: 6px 9px; color: var(--dim);
+    border-bottom: 1px solid var(--line); background: var(--panel2);
+    font-size: 10px; text-transform: uppercase; letter-spacing: .7px;
+  }
+  #clearLogBtn {
+    margin-left: auto; padding: 2px 7px; border-radius: 4px; font-size: 9px;
+    color: var(--dim); text-transform: uppercase;
+  }
+  #scannerLog {
+    height: 170px; overflow-y: auto; padding: 6px 8px;
+    font: 10.5px/1.45 ui-monospace, Consolas, monospace;
+    scrollbar-color: var(--line) transparent;
+  }
+  .log-row { display: grid; grid-template-columns: 66px 1fr; gap: 7px; padding: 2px 0; }
+  .log-time { color: #667386; }
+  .log-message { color: #aeb9c8; overflow-wrap: anywhere; }
+  .log-row.success .log-message { color: var(--ok); }
+  .log-row.warn .log-message { color: var(--warn); }
+  .log-row.error .log-message { color: var(--bad); }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px 16px; font: inherit; cursor: pointer;
+    transition: border-color .12s, background .12s;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  #scanBtn {
+    background: var(--accent); color: #17130a; border-color: var(--accent);
+    font-weight: 700; flex: 1; font-size: 15px;
+  }
+  #sceneBtn { border-color: #6b79d6; color: #bac3ff; font-weight: 600; }
+  #sceneBtn.active { background: #384279; color: #fff; }
+  #photoBtn { flex: 0 0 auto; }
+  #imageInput { display: none; }
+  #autoBtn.on { background: var(--ok); border-color: var(--ok); color: #0c1410; font-weight: 600; }
+  .result { padding: 14px; display: grid; grid-template-columns: 190px 1fr; gap: 14px; }
+  @media (max-width: 700px) { .result { grid-template-columns: 1fr; } }
+  .result img {
+    width: 100%; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card-img); max-height: 300px; object-fit: contain;
+  }
+  .scanned { display: flex; flex-direction: column; }
+  .official-label { color: var(--ok); font-size: 10px; letter-spacing: .7px; margin-bottom: 4px; }
+  .art-unresolved {
+    min-height: 220px; display: grid; place-items: center; text-align: center;
+    border: 1px dashed var(--line); border-radius: 8px; color: var(--dim);
+    padding: 18px;
+  }
+  .cropnote { font-size: 11px; color: var(--dim); margin-top: 4px; }
+  .cropnote a { color: var(--dim); }
+  .placeholder {
+    grid-column: 1 / -1; text-align: center; color: var(--dim);
+    padding: 60px 0; font-size: 14px;
+  }
+  .name { font-size: 20px; font-weight: 700; margin: 2px 0 2px; }
+  .name .score { font-size: 12px; color: var(--dim); font-weight: 400; }
+  .meta { color: var(--dim); font-size: 13px; margin-bottom: 8px; }
+  .rules {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; font-size: 13.5px; white-space: pre-wrap; margin-bottom: 8px;
+  }
+  .flavor { color: var(--dim); font-style: italic; font-size: 12.5px; margin-bottom: 8px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag {
+    font-size: 11.5px; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 5px; padding: 2px 8px; color: var(--dim);
+  }
+  .tag.match { color: var(--ok); border-color: var(--ok); }
+  .tag.new { color: var(--accent); border-color: var(--accent); }
+  .tag.ocr { color: var(--dim); }
+  .times { font-size: 11px; color: var(--dim); font-family: ui-monospace, Consolas, monospace; margin-top: 8px; }
+  .times.fast { color: var(--ok); }
+  .times.slow { color: var(--bad); }
+  .error {
+    grid-column: 1 / -1; color: var(--bad); background: rgba(224,97,92,.08);
+    border: 1px solid var(--bad); border-radius: 8px; padding: 10px 14px;
+  }
+  .nameform { display: flex; gap: 8px; margin: 8px 0; }
+  .nameform input {
+    flex: 1; background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 8px; padding: 8px 12px; font: inherit;
+  }
+  a.scryfall { color: var(--accent); text-decoration: none; font-size: 13px; }
+  a.scryfall:hover { text-decoration: underline; }
+  .collect-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px; padding: 14px;
+  }
+  .ccard {
+    position: relative; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px; font-size: 12.5px;
+  }
+  .remove-history {
+    position: absolute; z-index: 2; top: 4px; right: 4px; width: 27px;
+    height: 27px; padding: 0; border-radius: 50%; border-color: #6f3b3b;
+    color: #fff; background: rgba(25, 15, 17, .88); font-size: 18px;
+    line-height: 23px;
+  }
+  .remove-history:hover { background: var(--bad); border-color: var(--bad); }
+  .ccard img { width: 100%; border-radius: 5px; aspect-ratio: 0.71; object-fit: cover; }
+  .ccard .n { font-weight: 600; margin-top: 6px; }
+  .ccard .s { color: var(--dim); font-size: 11px; }
+  .ccard .c { color: var(--accent); font-size: 11px; }
+  .empty { color: var(--dim); font-size: 13px; padding: 20px; grid-column: 1 / -1; text-align: center; }
+  #toast {
+    position: fixed; bottom: 18px; right: 18px; background: var(--panel2);
+    border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    border-radius: 8px; padding: 10px 16px; font-size: 13px;
+    opacity: 0; transform: translateY(8px); transition: all .2s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="dot"></div>
+  <h1>MTG Card <span>Scanner</span></h1>
+  <span id="status">connecting…</span>
+  <div class="spacer"></div>
+  <span id="speedTarget">target &lt; 1 second</span>
+  <span id="counts" style="font-size:12.5px;color:var(--dim)"></span>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Live view</h2>
+    <div class="live-wrap">
+      <video id="live" autoplay playsinline muted width="460"></video>
+      <canvas id="sceneOverlay" aria-hidden="true"></canvas>
+      <div class="hud">
+        <span class="chip" id="hudCard">no card</span>
+        <span class="chip" id="hudFocus">focus —</span>
+        <span class="chip" id="hudFps">— fps</span>
+        <span class="chip" id="hudAuto">auto off</span>
+      </div>
+    </div>
+    <div class="camera-controls">
+      <select id="cameraSelect" title="Browser camera"></select>
+      <button type="button" id="enableCameraBtn">Enable camera</button>
+    </div>
+    <div class="controls">
+      <button id="scanBtn" title="Scan the current browser-camera frame (S)">SCAN CARD</button>
+      <button id="sceneBtn" title="Find and scan every complete card in view">SCAN SCENE</button>
+      <button id="photoBtn" title="Use a photo or this device's camera">SCAN PHOTO</button>
+      <input id="imageInput" type="file" accept="image/*" capture="environment">
+      <button id="autoBtn" title="Hands-free: captures automatically when a card settles (A)">Auto: off</button>
+    </div>
+    <div id="sceneSummary" role="status" style="padding:0 12px 12px;color:var(--dim);font-size:12px">No scene scanned yet.</div>
+    <div class="scanner-log-wrap">
+      <div class="scanner-log-head">
+        Scanner log
+        <button type="button" id="clearLogBtn">Clear</button>
+      </div>
+      <div id="scannerLog" role="log" aria-live="polite" aria-label="Scanner activity log"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <h2>Last scan</h2>
+      <div class="result" id="result">
+        <div class="placeholder">Put a card on the base, then hit <b>SCAN CARD</b> (or press S).<br>Identification runs in under a second.</div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:18px">
+      <h2>
+        Scan history <span id="collCount"></span>
+        <span class="history-actions">
+          <button type="button" id="exportHistoryBtn">Export history</button>
+          <button type="button" id="clearHistoryBtn">Clear history</button>
+        </span>
+      </h2>
+      <div class="collect-grid" id="collect">
+        <div class="empty">No scans yet. Put a card on the base and hit <b>SCAN CARD</b>.</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let lastTs = null;
+let lastRes = null;
+let cameraStream = null;
+let scanBusy = false;
+let autoOn = false;
+let autoStatus = "off";
+let autoTimer = null;
+let autoLockRelease = null;
+let autoStarting = false;
+let serverState = null;
+let serverReachable = null;
+let lastLog = null;
+let sceneFrame = null;
+let sceneCandidates = [];
+let autoSeenSignatures = [];
+let autoEmptyPasses = 0;
+const captureCanvas = document.createElement("canvas");
+const captureContext = captureCanvas.getContext("2d", { alpha: false });
+const sceneCropCanvas = document.createElement("canvas");
+const sceneCropContext = sceneCropCanvas.getContext("2d", { alpha: false });
+const sceneSnapshot = document.createElement("canvas");
+const sceneSnapshotContext = sceneSnapshot.getContext("2d", { alpha: false });
+let sceneSnapshotReady = false;
+
+function scannerLog(message, level = "info", key = message) {
+  const log = $("scannerLog");
+  if (!log) return;
+  const now = Date.now();
+  // Auto mode can return the same settling/duplicate state several times.
+  // Coalesce those lines while retaining a count instead of flooding the UI.
+  if (lastLog?.key === key && now - lastLog.at < 5000) {
+    lastLog.count += 1;
+    lastLog.at = now;
+    lastLog.message.textContent = `${message}  ×${lastLog.count}`;
+    log.scrollTop = log.scrollHeight;
+    return;
+  }
+  const row = document.createElement("div");
+  row.className = `log-row ${level}`;
+  const stamp = document.createElement("span");
+  stamp.className = "log-time";
+  stamp.textContent = new Date(now).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  const text = document.createElement("span");
+  text.className = "log-message";
+  text.textContent = message;
+  row.append(stamp, text);
+  log.append(row);
+  while (log.children.length > 100) log.firstElementChild.remove();
+  log.scrollTop = log.scrollHeight;
+  lastLog = { key, at: now, count: 1, message: text };
+}
+
+function showSceneSummary(batch, elapsedMs) {
+  const titleCount = (batch.results || []).filter(r => r.title || r.identified).length;
+  const summary = $("sceneSummary");
+  summary.textContent = `${sceneCandidates.length} card regions detected · ${batch.attempted} attempted · ${titleCount} titles read · ${batch.matched} exact printings · ${elapsedMs} ms capture-to-results`;
+  summary.style.color = elapsedMs < 1000 && batch.matched === batch.attempted
+    ? "var(--ok)" : "var(--warn)";
+  scannerLog(`SCENE: ${summary.textContent} · backend ${batch.timings?.total_ms ?? "—"} ms`,
+    elapsedMs < 1000 && batch.matched === batch.attempted ? "success" : "warn", "scene-summary");
+}
+
+function logScanResponse(res, auto = false, prefix = "") {
+  const timing = res?.scene_timings || res?.timings || {};
+  const lead = prefix ? `${prefix} · ` : "";
+  if (res?.ok) {
+    const card = res.card || {};
+    const setNumber = card.set && card.num
+      ? ` · ${String(card.set).toUpperCase()} #${card.num}` : "";
+    scannerLog(
+      `${lead}${auto ? "AUTO MATCH" : "MATCH"}: ${res.identified?.name || card.name}${setNumber}`
+      + ` · ${res.observed_ms ?? res.request_ms ?? timing.total_ms ?? "—"} ms ${res.scene_timings ? "scene capture-to-results" : "request"}`
+      + ` (backend ${timing.total_ms ?? "—"} ms)`,
+      "success",
+      `${prefix}:match:${res.file || res.ts}`,
+    );
+    return;
+  }
+  const state = res?.duplicate ? "same card" : res?.settling ? "settling"
+    : res?.no_card ? "no card detected" : res?.error || "scan failed";
+  const details = [
+    res?.box ? `box ${res.box.join("×")}` : null,
+    Number.isFinite(res?.sharpness) ? `focus ${res.sharpness}` : null,
+    timing.total_ms != null ? `${timing.total_ms} ms` : null,
+    res?.title ? `identified title “${res.title}” (printing unresolved)`
+      : res?.ocr ? `OCR read “${res.ocr}”` : null,
+  ].filter(Boolean).join(" · ");
+  scannerLog(
+    `${lead}${auto ? "AUTO" : "SCAN"}: ${state}${details ? ` · ${details}` : ""}`,
+    res?.duplicate || res?.settling ? "info" : "warn",
+    auto ? `${prefix}:auto:${state}` : `${prefix}:scan:${Date.now()}`,
+  );
+}
+
+async function getJSON(url, opts) {
+  const r = await fetch(url, { ...opts, signal: opts?.signal || AbortSignal.timeout(10000) });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const error = new Error(payload.error || r.statusText);
+    error.status = r.status;
+    error.payload = payload;
+    throw error;
+  }
+  return payload;
+}
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function signatureSimilarity(a, b) {
+  if (!a?.length || a.length !== b?.length) return -1;
+  // The detector may shift its box slightly between frames. Compare the 12×8
+  // RGB artwork grids with at most one-cell translation, not a lower threshold.
+  const grid = a.length === 288;
+  let best = -1;
+  for (let dy = grid ? -1 : 0; dy <= (grid ? 1 : 0); dy += 1) {
+    for (let dx = grid ? -1 : 0; dx <= (grid ? 1 : 0); dx += 1) {
+      let dot = 0, aa = 0, bb = 0;
+      for (let index = 0; index < a.length; index += 1) {
+        let other = index;
+        if (grid) {
+          const pixel = Math.floor(index / 3), x = pixel % 12, y = Math.floor(pixel / 12);
+          if (x + dx < 0 || x + dx >= 12 || y + dy < 0 || y + dy >= 8) continue;
+          other = ((y + dy) * 12 + x + dx) * 3 + index % 3;
+        }
+        dot += a[index] * b[other]; aa += a[index] ** 2; bb += b[other] ** 2;
+      }
+      if (aa && bb) best = Math.max(best, dot / Math.sqrt(aa * bb));
+    }
+  }
+  return best;
+}
+
+function sameAutoPosition(a, b) {
+  if (!a || !b) return false;
+  const [ax, ay, aw, ah] = a, [bx, by, bw, bh] = b;
+  const intersection = Math.max(0, Math.min(ax+aw, bx+bw)-Math.max(ax,bx))
+    * Math.max(0, Math.min(ay+ah, by+bh)-Math.max(ay,by));
+  return intersection / Math.max(1, aw*ah+bw*bh-intersection) >= 0.5;
+}
+
+function seenAutoCard(candidate) {
+  return autoSeenSignatures.find(seen => sameAutoPosition(candidate.box, seen.box)
+    && signatureSimilarity(candidate.signature, seen.signature) >= 0.90);
+}
+
+async function getJSONWhenScannerReady(url, opts, attempts = 8) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await getJSON(url, opts);
+    } catch (error) {
+      if (error.status !== 429 || attempt >= attempts) throw error;
+      await wait(100);
+    }
+  }
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), 3500);
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function listCameras(selectedId) {
+  const devices = (await navigator.mediaDevices.enumerateDevices())
+    .filter(device => device.kind === "videoinput");
+  const select = $("cameraSelect");
+  select.innerHTML = devices.map((device, index) =>
+    `<option value="${esc(device.deviceId)}">${esc(device.label || `Camera ${index + 1}`)}</option>`
+  ).join("");
+  if (selectedId && devices.some(device => device.deviceId === selectedId)) {
+    select.value = selectedId;
+  }
+  return devices;
+}
+
+async function startBrowserCamera(deviceId = null, allowPreferred = true) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    scannerLog("Camera API unavailable: use localhost/HTTPS in a supported browser", "error");
+    throw new Error("Camera access requires localhost or HTTPS in a supported browser");
+  }
+  scannerLog("Requesting browser camera access…", "info", "camera-request");
+  const previousStream = cameraStream;
+  cameraStream = null;
+  if (previousStream) previousStream.getTracks().forEach(track => track.stop());
+  let savedId = deviceId || localStorage.getItem("cardscan.cameraId");
+  const video = savedId
+    ? { deviceId: { exact: savedId }, width: { ideal: 3840 }, height: { ideal: 3104 } }
+    : { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 3104 } };
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  } catch (error) {
+    if (!savedId) throw error;
+    localStorage.removeItem("cardscan.cameraId");
+    savedId = null;
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } }, audio: false,
+    });
+  }
+  const live = $("live");
+  live.srcObject = cameraStream;
+  await live.play();
+  const activeStream = cameraStream;
+  const track = activeStream.getVideoTracks()[0];
+  const settings = track.getSettings();
+  const devices = await listCameras(settings.deviceId);
+
+  if (allowPreferred && !savedId) {
+    const preferred = devices.find(device => /document|inswan/i.test(device.label));
+    if (preferred && preferred.deviceId !== settings.deviceId) {
+      return startBrowserCamera(preferred.deviceId, false);
+    }
+  }
+  if (settings.deviceId) localStorage.setItem("cardscan.cameraId", settings.deviceId);
+  scannerLog(
+    `Camera ready: ${track.label || "browser camera"} · ${live.videoWidth}×${live.videoHeight}`
+    + `${settings.frameRate ? ` @ ${Math.round(settings.frameRate)} fps` : ""}`,
+    "success",
+    `camera-ready:${settings.deviceId || track.label}`,
+  );
+  track.addEventListener("ended", () => {
+    // An old track can emit `ended` after a camera switch has completed.
+    // Do not let it clear the newly selected stream.
+    if (cameraStream !== activeStream) return;
+    cameraStream = null;
+    autoStatus = "camera stopped";
+    sceneFrame = null;
+    sceneCandidates = [];
+    drawSceneOverlay();
+    scannerLog("Camera stream stopped", "warn");
+    updateCameraHud();
+  });
+  $("enableCameraBtn").textContent = "Camera enabled";
+  updateCameraHud();
+}
+
+function updateCameraHud() {
+  const live = $("live");
+  const track = cameraStream?.getVideoTracks()[0];
+  const settings = track?.getSettings() || {};
+  const ready = Boolean(track && track.readyState === "live" && live.videoWidth);
+  $("dot").className = "dot" + (ready ? " ok" : "");
+  $("status").textContent = ready
+    ? `browser camera ready · ${settings.frameRate ? Math.round(settings.frameRate) + " fps · " : ""}${serverState?.history ?? 0} cards in history`
+    : `camera permission required · photo scanning ready · ${serverState?.history ?? 0} in history`;
+  $("hudCard").textContent = ready ? "browser camera" : "no camera";
+  $("hudCard").className = "chip" + (ready ? " on" : "");
+  $("hudFocus").textContent = ready ? "server detection" : "focus —";
+  $("hudFps").textContent = ready ? `${live.videoWidth}×${live.videoHeight}` : "—";
+  $("hudAuto").textContent = autoOn ? `auto: ${autoStatus}` : "auto off";
+  $("hudAuto").className = "chip" + (autoOn && autoStatus === "scanning" ? " on" : "");
+  // Auto-scan runs in the background; do not pulse the manual button's
+  // disabled opacity on every frame request.
+  $("scanBtn").disabled = !ready || scanBusy;
+  $("sceneBtn").disabled = !ready || scanBusy;
+}
+
+function drawSceneOverlay() {
+  const overlay = $("sceneOverlay");
+  const ctx = overlay.getContext("2d");
+  if (!sceneFrame) {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    return;
+  }
+  overlay.width = sceneFrame.width;
+  overlay.height = sceneFrame.height;
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  ctx.textBaseline = "top";
+  const lineWidth = Math.max(4, sceneFrame.width / 500);
+  ctx.lineWidth = lineWidth;
+  ctx.font = `bold ${Math.max(22, Math.round(sceneFrame.width / 75))}px Segoe UI, sans-serif`;
+  for (const candidate of sceneCandidates) {
+    const [x, y, w, h] = candidate.box;
+    const state = candidate.state || (candidate.eligible ? "detected" : "skipped");
+    const color = state === "matched" ? "#4fbf7a"
+      : state === "scanning" ? "#f5b43f"
+      : state === "failed" || state === "skipped" ? "#e0615c" : "#7e8df2";
+    ctx.strokeStyle = color;
+    if (candidate.quad?.length === 4) {
+      ctx.beginPath();
+      ctx.moveTo(candidate.quad[0][0], candidate.quad[0][1]);
+      for (let point = 1; point < 4; point += 1) {
+        ctx.lineTo(candidate.quad[point][0], candidate.quad[point][1]);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(x, y, w, h);
+    }
+    const detail = candidate.label || state;
+    const label = `#${candidate.number} ${detail}`;
+    const metrics = ctx.measureText(label);
+    const labelHeight = Math.max(30, sceneFrame.width / 55);
+    const labelY = Math.max(0, y - labelHeight);
+    ctx.fillStyle = "rgba(9, 12, 17, .88)";
+    ctx.fillRect(x, labelY, Math.min(w, metrics.width + 18), labelHeight);
+    ctx.fillStyle = color;
+    ctx.fillText(label, x + 8, labelY + 3, Math.max(40, w - 16));
+  }
+}
+
+function captureSceneOverview() {
+  const video = $("live");
+  if (!cameraStream || !video.videoWidth || !video.videoHeight) {
+    throw new Error("Enable a browser camera first");
+  }
+  // One immutable native frame is the source of BOTH detection and every ROI.
+  // Never apply coordinates from an earlier frame to a moving live video.
+  if (sceneSnapshot.width !== video.videoWidth) sceneSnapshot.width = video.videoWidth;
+  if (sceneSnapshot.height !== video.videoHeight) sceneSnapshot.height = video.videoHeight;
+  sceneSnapshotContext.drawImage(video, 0, 0);
+  sceneSnapshotReady = true;
+  return captureCameraBlob(sceneSnapshot);
+}
+
+function releaseSceneSnapshot() {
+  sceneSnapshotReady = false;
+  sceneSnapshot.width = sceneSnapshot.height = 1;
+}
+
+function captureCameraBlob(video = $("live")) {
+  const sourceWidth = video.videoWidth || video.width;
+  const sourceHeight = video.videoHeight || video.height;
+  if (!cameraStream || !sourceWidth || !sourceHeight) {
+    return Promise.reject(new Error("Enable a browser camera first"));
+  }
+  // 2560 px retains enough title/footer detail even in the distant-card
+  // regression while cutting encoding, upload, and decode work versus 4K.
+  const scale = Math.min(1, 2560 / Math.max(sourceWidth, sourceHeight));
+  const width = Math.round(sourceWidth * scale);
+  const height = Math.round(sourceHeight * scale);
+  // Assigning canvas dimensions reallocates and clears its backing store.
+  // Keep the existing ~20 MB surface when the camera mode has not changed.
+  if (captureCanvas.width !== width) captureCanvas.width = width;
+  if (captureCanvas.height !== height) captureCanvas.height = height;
+  captureContext.drawImage(video, 0, 0, width, height);
+  return new Promise((resolve, reject) => captureCanvas.toBlob(
+    blob => blob ? resolve(blob) : reject(new Error("Camera frame encoding failed")),
+    "image/jpeg", 0.88));
+}
+
+function captureSceneCandidateBlob(candidate) {
+  const video = sceneSnapshot;
+  if (!sceneSnapshotReady || !sceneFrame) {
+    return Promise.reject(new Error("Frozen scene frame is unavailable"));
+  }
+  const [x, y, w, h] = candidate.box;
+  // Scene boxes can be inferred from a bright art/text component whose dark
+  // or red title bar sits above it. Preserve enough native context for the
+  // server's geometry-relative upward recovery without uploading full 4K.
+  const padX = 0.07 * w;
+  const padTop = 0.22 * h;
+  const padBottom = 0.06 * h;
+  const ox0 = Math.max(0, x - padX);
+  const oy0 = Math.max(0, y - padTop);
+  const ox1 = Math.min(sceneFrame.width, x + w + padX);
+  const oy1 = Math.min(sceneFrame.height, y + h + padBottom);
+  const scaleX = video.width / sceneFrame.width;
+  const scaleY = video.height / sceneFrame.height;
+  const sx = ox0 * scaleX;
+  const sy = oy0 * scaleY;
+  const sw = (ox1 - ox0) * scaleX;
+  const sh = (oy1 - oy0) * scaleY;
+  const outputScale = Math.min(1, 1800 / Math.max(sw, sh));
+  const width = Math.max(64, Math.round(sw * outputScale));
+  const height = Math.max(64, Math.round(sh * outputScale));
+  if (sceneCropCanvas.width !== width) sceneCropCanvas.width = width;
+  if (sceneCropCanvas.height !== height) sceneCropCanvas.height = height;
+  sceneCropContext.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+  const cardX = Math.max(0, Math.round((x - ox0) * scaleX * outputScale));
+  const cardY = Math.max(0, Math.round((y - oy0) * scaleY * outputScale));
+  const cardWidth = Math.min(width - cardX, Math.round(w * scaleX * outputScale));
+  const cardHeight = Math.min(height - cardY, Math.round(h * scaleY * outputScale));
+  const mappedQuad = candidate.quad?.map(([qx, qy]) => [
+    Math.max(0, Math.min(width - 1,
+      Math.round((qx - ox0) * scaleX * outputScale))),
+    Math.max(0, Math.min(height - 1,
+      Math.round((qy - oy0) * scaleY * outputScale))),
+  ]);
+  candidate.roi = {
+    width, height, box: [cardX, cardY, cardWidth, cardHeight],
+    quad: mappedQuad,
+  };
+  return new Promise((resolve, reject) => sceneCropCanvas.toBlob(
+    blob => blob ? resolve(blob) : reject(new Error("Card crop encoding failed")),
+    "image/jpeg", 0.92));
+}
+
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+  }
+  return btoa(chunks.join(""));
+}
+
+async function submitSceneBatch(candidates) {
+  const cards = [];
+  for (const candidate of candidates) {
+    cards.push({
+      number: candidate.number,
+      image: await blobToBase64(candidate.crop),
+      box: candidate.roi.box,
+      quad: candidate.roi.quad || null,
+    });
+  }
+  const result = await getJSONWhenScannerReady("/api/scan-scene", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Scene-Protocol": "3" },
+    body: JSON.stringify({ cards }),
+  });
+  if (!result.ok) throw new Error(result.error || "Scene recognition failed");
+  return result;
+}
+
+async function scanScene() {
+  if (scanBusy || !cameraStream) return;
+  scanBusy = true;
+  const sceneButton = $("sceneBtn");
+  const resumeAuto = autoOn;
+  clearTimeout(autoTimer);
+  sceneButton.textContent = "FINDING…";
+  sceneButton.classList.add("active");
+  updateCameraHud();
+  scannerLog("SCENE: capturing overview and finding complete cards…");
+  const sceneStarted = performance.now();
+  let matched = 0;
+  let attempted = 0;
+  try {
+    const overview = await captureSceneOverview();
+    const detection = await getJSONWhenScannerReady("/api/detect-cards", {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg", "X-Scan-Source": "browser-camera" },
+      body: overview,
+    });
+    sceneFrame = detection.frame;
+    sceneCandidates = detection.candidates || [];
+    for (const candidate of sceneCandidates) {
+      candidate.state = candidate.eligible ? "detected" : "skipped";
+      candidate.label = candidate.eligible ? "detected" : candidate.status;
+    }
+    drawSceneOverlay();
+    scannerLog(
+      `SCENE: ${sceneCandidates.length} complete card candidate${sceneCandidates.length === 1 ? "" : "s"}`
+      + ` found in ${detection.request_ms ?? detection.timings?.total_ms ?? "—"} ms`,
+      sceneCandidates.length ? "success" : "warn",
+    );
+    if (!sceneCandidates.length) {
+      $("sceneSummary").textContent = "0 card regions detected in this frame";
+      return;
+    }
+
+    // Freeze all native-resolution ROIs immediately. OCR is sequential, but
+    // every card should come from the scene that produced these overlays—not
+    // a frame captured seconds later after another card finishes processing.
+    for (const candidate of sceneCandidates) {
+      if (!candidate.eligible) {
+        scannerLog(`Card #${candidate.number} skipped: ${candidate.warnings.join(", ")}`, "warn");
+        continue;
+      }
+      candidate.state = "scanning";
+      candidate.label = "capturing native crop";
+      drawSceneOverlay();
+      const captureStarted = performance.now();
+      candidate.crop = await captureSceneCandidateBlob(candidate);
+      candidate.captureMs = Math.round(performance.now() - captureStarted);
+      scannerLog(
+        `Card #${candidate.number}: native crop ${candidate.roi.width}×${candidate.roi.height}`
+        + ` captured in ${candidate.captureMs} ms`
+        + `${candidate.warnings.length ? ` · warning: ${candidate.warnings.join(", ")}` : ""}`,
+        candidate.warnings.length ? "warn" : "info",
+      );
+    }
+
+    const pendingCards = sceneCandidates.filter(
+      candidate => candidate.eligible && candidate.crop);
+    attempted = pendingCards.length;
+    if (!attempted) {
+      scannerLog("SCENE: no eligible complete cards; adjust framing or focus", "warn");
+      return;
+    }
+    for (const candidate of pendingCards) {
+      candidate.state = "scanning";
+      candidate.label = "batch title + footer";
+    }
+    drawSceneOverlay();
+    const batch = await submitSceneBatch(pendingCards);
+    const sceneElapsed = Math.round(performance.now() - sceneStarted);
+    showSceneSummary(batch, sceneElapsed);
+    const resultsByNumber = new Map(
+      (batch.results || []).map(result => [result.scene_number, result]));
+    for (const candidate of pendingCards) {
+      const result = resultsByNumber.get(candidate.number) || {
+        ok: false, error: "missing batch result",
+      };
+      delete candidate.crop;
+      result.observed_ms = sceneElapsed;
+      result.scene_timings = batch.timings;
+      if (result.ok) {
+        matched += 1;
+        candidate.state = "matched";
+        candidate.label = `${result.identified.name} · ${String(result.card.set).toUpperCase()} #${result.card.num}`;
+        lastTs = result.file || result.ts;
+        lastRes = result;
+        renderResult(result);
+      } else {
+        candidate.state = "failed";
+        candidate.label = result.title
+          ? `${result.title} · printing unresolved`
+          : result.error || "unresolved";
+      }
+      logScanResponse(result, false, `Card #${candidate.number}`);
+    }
+    drawSceneOverlay();
+    if (matched) await loadHistory();
+    scannerLog(
+      `SCENE COMPLETE: ${matched}/${attempted} attempted card${attempted === 1 ? "" : "s"} matched exactly`
+      + ` in ${sceneElapsed} ms capture-to-results`,
+      matched === attempted && attempted ? "success" : "warn",
+    );
+  } catch (error) {
+    scannerLog(`SCENE FAILED: ${error.message}`, "error", `scene-error:${Date.now()}`);
+    toast("Scene scan failed: " + error.message);
+  } finally {
+    for (const candidate of sceneCandidates) delete candidate.crop;
+    try {
+      await getJSON("/api/scene-complete", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+    } catch (_error) { /* the reservation also expires automatically */ }
+    scanBusy = false;
+    sceneButton.textContent = "SCAN SCENE";
+    sceneButton.classList.remove("active");
+    releaseSceneSnapshot();
+    updateCameraHud();
+    if (resumeAuto && autoOn) scheduleAuto(300);
+  }
+}
+
+async function autoScenePass() {
+  if (scanBusy || !cameraStream) return { busy: true };
+  scanBusy = true;
+  autoStatus = "finding cards";
+  updateCameraHud();
+  let reservation = false;
+  let matched = 0;
+  let unresolved = 0;
+  const sceneStarted = performance.now();
+  try {
+    const overview = await captureSceneOverview();
+    const detection = await getJSONWhenScannerReady("/api/detect-cards", {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg", "X-Scan-Source": "browser-camera" },
+      body: overview,
+    });
+    reservation = true;
+    sceneFrame = detection.frame;
+    sceneCandidates = detection.candidates || [];
+
+    if (!sceneCandidates.length) {
+      $("sceneSummary").textContent = "0 card regions detected in this frame";
+      autoEmptyPasses += 1;
+      if (autoEmptyPasses >= 2) autoSeenSignatures = [];
+      autoStatus = "waiting for card";
+      drawSceneOverlay();
+      return { noCard: true };
+    }
+    autoEmptyPasses = 0;
+
+    // Keep remembered cards through one brief detector miss, but forget them
+    // after they have genuinely left the scene. A replacement at the same
+    // location has a different artwork signature and is scanned immediately.
+    autoSeenSignatures = autoSeenSignatures.filter(seen => {
+      const present = sceneCandidates.some(candidate => sameAutoPosition(candidate.box, seen.box)
+        && signatureSimilarity(candidate.signature, seen.signature) >= 0.90);
+      seen.misses = present ? 0 : (seen.misses || 0) + 1;
+      return seen.misses < 2;
+    });
+
+    const pending = [];
+    for (const candidate of sceneCandidates) {
+      const seen = seenAutoCard(candidate);
+      if (seen) {
+        candidate.state = "matched";
+        candidate.label = `${seen.name} · already scanned`;
+      } else if (!candidate.eligible) {
+        candidate.state = "skipped";
+        candidate.label = candidate.status;
+      } else {
+        candidate.state = "detected";
+        candidate.label = "new card";
+        pending.push(candidate);
+      }
+    }
+    drawSceneOverlay();
+    if (!pending.length) {
+      autoStatus = "same cards";
+      return { duplicate: true };
+    }
+
+    autoStatus = `capturing ${pending.length}`;
+    // Freeze all pending native ROIs before the first OCR request.
+    for (const candidate of pending) {
+      candidate.state = "scanning";
+      candidate.label = "capturing native crop";
+      drawSceneOverlay();
+      candidate.crop = await captureSceneCandidateBlob(candidate);
+    }
+
+    for (const candidate of pending) {
+      candidate.label = "batch title + footer";
+    }
+    drawSceneOverlay();
+    const batch = await submitSceneBatch(pending);
+    const sceneElapsed = Math.round(performance.now() - sceneStarted);
+    showSceneSummary(batch, sceneElapsed);
+    const resultsByNumber = new Map(
+      (batch.results || []).map(result => [result.scene_number, result]));
+    for (const candidate of pending) {
+      const result = resultsByNumber.get(candidate.number) || {
+        ok: false, error: "missing batch result",
+      };
+      delete candidate.crop;
+      result.observed_ms = sceneElapsed;
+      result.scene_timings = batch.timings;
+      if (result.ok) {
+        matched += 1;
+        const label = `${result.identified.name} · ${String(result.card.set).toUpperCase()} #${result.card.num}`;
+        candidate.state = "matched";
+        candidate.label = label;
+        autoSeenSignatures.push({
+          signature: candidate.signature,
+          box: candidate.box,
+          name: result.identified.name,
+          id: result.card.id,
+          misses: 0,
+        });
+        lastTs = result.file || result.ts;
+        lastRes = result;
+        renderResult(result);
+      } else {
+        unresolved += 1;
+        candidate.state = "failed";
+        candidate.label = result.title
+          ? `${result.title} · printing unresolved`
+          : result.error || "unresolved";
+      }
+      logScanResponse(result, true, `Card #${candidate.number}`);
+    }
+    drawSceneOverlay();
+    if (matched) await loadHistory();
+    autoStatus = unresolved ? `retrying ${unresolved}` : "same cards";
+    return { matched, unresolved, attempted: pending.length, observed_ms: sceneElapsed };
+  } catch (error) {
+    autoStatus = "retrying";
+    scannerLog(`AUTO SCENE: ${error.message}`, "error", `auto-scene:${error.message}`);
+    return { error: true };
+  } finally {
+    for (const candidate of sceneCandidates) delete candidate.crop;
+    if (reservation) {
+      try {
+        await getJSON("/api/scene-complete", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+      } catch (_error) { /* reservation expires automatically */ }
+    }
+    releaseSceneSnapshot();
+    scanBusy = false;
+    updateCameraHud();
+  }
+}
+
+async function scanCameraFrame(auto = false) {
+  if (scanBusy || !cameraStream) return null;
+  scanBusy = true;
+  const observedStarted = performance.now();
+  if (!auto) scannerLog("Manual scan: capturing the current frame…");
+  const btn = $("scanBtn");
+  if (!auto) btn.textContent = "Scanning…";
+  if (auto) autoStatus = "scanning";
+  updateCameraHud();
+  try {
+    const blob = await captureCameraBlob();
+    const res = await getJSON(`/api/scan-image${auto ? "?auto=1" : ""}`, {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg", "X-Scan-Source": "browser-camera" },
+      body: blob,
+    });
+    res.observed_ms = Math.round(performance.now() - observedStarted);
+    logScanResponse(res, auto);
+    if (res.ok) {
+      lastTs = res.file || res.ts;
+      lastRes = res;
+      autoStatus = "same card";
+      renderResult(res);
+      await loadHistory();
+    } else if (auto) {
+      autoStatus = res.duplicate ? "same card" :
+        res.settling ? "settling" : res.no_card ? "waiting for card" : "retrying";
+    } else {
+      toast("No confident card match — nothing was shown or saved");
+    }
+    return res;
+  } catch (error) {
+    autoStatus = "scan failed";
+    scannerLog(`${auto ? "AUTO" : "SCAN"}: ${error.message}`, "error",
+      auto ? `auto-error:${error.message}` : `scan-error:${Date.now()}`);
+    if (!auto) toast("Scan failed: " + error.message);
+    return null;
+  } finally {
+    scanBusy = false;
+    if (!auto) btn.textContent = "SCAN CARD";
+    updateCameraHud();
+  }
+}
+
+function scheduleAuto(delay = 75) {
+  clearTimeout(autoTimer);
+  if (!autoOn) return;
+  autoTimer = setTimeout(async () => {
+    const result = await autoScenePass();
+    // Only new/unresolved artwork pays for native crop encoding and OCR.
+    // Capture-to-result timing is measured, not inferred from one card's work.
+    const nextDelay = result?.unresolved ? 150
+      : result?.noCard ? 200 : result?.duplicate ? 300
+      : result?.matched ? 250 : 150;
+    scheduleAuto(nextDelay);
+  }, delay);
+}
+
+function fmtMana(m) {
+  if (!m) return "";
+  return m.replace(/\{(\d)\}/g, "$1").replace(/\{([A-Z])\}/g, "●$1");
+}
+
+function renderCard(c) {
+  const tags = [];
+  if (c.type) tags.push(esc(c.type));
+  if (c.pt) tags.push(esc(c.pt));
+  if (c.mana) tags.push("cost " + esc(fmtMana(c.mana)));
+  if (c.set_name) tags.push(esc(c.set_name) + " " + (c.set ? "(" + esc(c.set) + ")" : ""));
+  if (c.num) tags.push("#" + esc(c.num));
+  if (c.rarity) tags.push(esc(c.rarity));
+  const scryfallUrl = c.set && c.num
+    ? `https://scryfall.com/card/${encodeURIComponent(c.set)}/${encodeURIComponent(c.num)}`
+    : `https://scryfall.com/search?q=${encodeURIComponent('!"' + c.name + '"')}`;
+  return `
+    ${c.image ? `<a class="scryfall" href="${scryfallUrl}" target="_blank" rel="noopener">Scryfall ↗</a>` : ""}
+    <div class="tags">${tags.map(t => `<span class="tag">${t}</span>`).join("")}</div>
+    ${c.text ? `<div class="rules" style="margin-top:8px">${esc(c.text)}</div>` : ""}
+    ${c.flavor ? `<div class="flavor">${esc(c.flavor)}</div>` : ""}`;
+}
+
+function renderResult(res) {
+  const box = $("result");
+  if (!res) return;
+  // Never publish a title-only result. The result panel changes only after
+  // set + collector number resolve one exact physical printing.
+  if (!res.ok || !res.printing_exact || !res.identified || !res.card?.id) return;
+  const id = res.identified;
+  const card = res.card;
+  const entry = res.history && res.history.entry;
+  const title = esc(card.name);
+  const tags = [!entry
+    ? `<span class="tag">not in history</span>`
+    : entry.count > 1
+      ? `<span class="tag match">in history · scanned ${entry.count}×</span>`
+      : `<span class="tag new">new to history</span>`];
+  tags.push(`<span class="tag match">exact printing · ${esc(card.set?.toUpperCase())} #${esc(card.num)}</span>`);
+  if (res.ocr) tags.push(`<span class="tag ocr">OCR: “${esc(res.ocr)}”</span>`);
+
+  const t = res.scene_timings || res.timings || {};
+  const observedMs = Number(res.observed_ms ?? res.request_ms ?? t.total_ms);
+  const speedClass = observedMs < 1000 ? "fast" : "slow";
+  const exactImage = `/api/card-image/${encodeURIComponent(card.id)}`;
+  box.innerHTML = `
+    <div class="scanned">
+      <div class="official-label">OFFICIAL SCRYFALL PRINTING</div>
+      <img src="${exactImage}" alt="Official ${esc(card.name)} printing">
+      <div class="cropnote">diagnostic camera capture: <a href="${esc(res.file)}" target="_blank">view</a></div>
+    </div>
+    <div>
+      <div class="name">${title} <span class="score">name match ${(id.score * 100).toFixed(0)}%</span></div>
+      <div class="meta">${new Date(res.ts).toLocaleString()}</div>
+      ${tags.map(x => x).join("")}
+      ${renderCard(card)}
+      <div class="times ${speedClass}">${res.scene_timings ? "scene capture-to-results" : "request"} ${observedMs || "—"} ms · backend ${t.total_ms ?? "—"} ms${res.scene_timings ? ` · title batch ${t.title_batch_ms ?? "—"} · footer batch ${t.footer_batch_ms ?? "—"}` : ` · OCR ${t.ocr_ms ?? "—"}`} · ${esc(res.ocr_backend || "OCR")}</div>
+    </div>`;
+}
+
+async function loadHistory() {
+  try {
+    const response = await getJSON("/api/history");
+    const entries = (response.entries || []).filter(c => c.scryfall_id);
+    $("collCount").textContent = entries.length ? `· ${entries.length}` : "";
+    const grid = $("collect");
+    if (!entries.length) {
+      grid.innerHTML = `<div class="empty">No scans yet. Put a card on the base and hit <b>SCAN CARD</b>.</div>`;
+      return;
+    }
+    grid.innerHTML = entries.slice(0, 120).map(c => `
+      <div class="ccard">
+        <button class="remove-history" data-id="${esc(c.id)}"
+          data-name="${esc(c.name)}" title="Remove from scan history"
+          aria-label="Remove ${esc(c.name)} from scan history">×</button>
+        <img src="/api/card-image/${encodeURIComponent(c.scryfall_id)}" alt="Official ${esc(c.name)} printing" loading="lazy">
+        <div class="n">${esc(c.name)}</div>
+        <div class="s">${esc(c.set || "unknown set")}${c.collector_number ? ` · #${esc(c.collector_number)}` : ""}</div>
+        <div class="c">×${c.count || 1} · ${esc((c.last_seen || "").slice(0, 10))}</div>
+      </div>`).join("");
+  } catch (e) { /* ignore */ }
+}
+
+async function removeHistory(id, name) {
+  if (!confirm(`Remove ${name} from scan history?`)) return;
+  try {
+    await getJSON("/api/history/delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    if (lastRes?.history?.entry?.id === id) {
+      lastRes.history = null;
+      renderResult(lastRes);
+    }
+    await loadHistory();
+    toast("Removed from scan history");
+  } catch (e) {
+    toast("Remove failed: " + e.message);
+  }
+}
+
+async function clearHistory() {
+  if (!confirm("Clear the entire scan history? This cannot be undone.")) return;
+  if (autoOn) clearTimeout(autoTimer);
+  try {
+    const result = await getJSON("/api/history/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (lastRes) {
+      lastRes.history = null;
+      renderResult(lastRes);
+    }
+    // Clearing history is also an explicit request to scan the cards that are
+    // still on the mat again; discard client-side duplicate suppression.
+    autoSeenSignatures = [];
+    autoEmptyPasses = 0;
+    await loadHistory();
+    if (autoOn) scheduleAuto(0);
+    toast(`Cleared ${result.removed} history ${result.removed === 1 ? "entry" : "entries"}`);
+  } catch (e) {
+    if (autoOn) scheduleAuto(200);
+    toast("Clear failed: " + e.message);
+  }
+}
+
+function exportHistory() {
+  window.location.assign("/api/history/export");
+}
+
+$("exportHistoryBtn").onclick = exportHistory;
+$("clearHistoryBtn").onclick = clearHistory;
+$("clearLogBtn").onclick = () => {
+  $("scannerLog").replaceChildren();
+  lastLog = null;
+  scannerLog("Scanner log cleared");
+};
+
+$("collect").addEventListener("click", e => {
+  const button = e.target.closest(".remove-history");
+  if (button) removeHistory(button.dataset.id, button.dataset.name);
+});
+
+async function scanPhoto(file) {
+  if (!file || scanBusy) return;
+  scanBusy = true;
+  const observedStarted = performance.now();
+  const btn = $("photoBtn");
+  scannerLog(`Photo scan: ${file.name || "image"} · ${(file.size / 1048576).toFixed(2)} MB`);
+  btn.disabled = true; btn.textContent = "Scanning…";
+  try {
+    const res = await getJSON("/api/scan-image", {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    res.observed_ms = Math.round(performance.now() - observedStarted);
+    logScanResponse(res, false);
+    if (!res.ok) {
+      toast("No confident card match — nothing was shown or saved");
+      return;
+    }
+    lastTs = res.file || res.ts;
+    lastRes = res;
+    renderResult(res);
+    await loadHistory();
+  } catch (e) {
+    scannerLog(`PHOTO: ${e.message}`, "error", `photo-error:${Date.now()}`);
+    toast("Photo scan failed: " + e.message);
+  } finally {
+    scanBusy = false;
+    btn.disabled = false; btn.textContent = "SCAN PHOTO";
+    $("imageInput").value = "";
+    updateCameraHud();
+  }
+}
+
+async function withScannerLock(action) {
+  if (autoLockRelease || !navigator.locks) return action();
+  return navigator.locks.request("cardscan-camera", { ifAvailable: true }, async lock => {
+    if (!lock) {
+      scannerLog("Another scanner tab owns the camera scans. Stop Auto there first.", "warn", "other-tab");
+      return { busy: true };
+    }
+    return action();
+  });
+}
+
+async function stopAuto() {
+  autoOn = false;
+  autoStarting = false;
+  autoStatus = "off";
+  clearTimeout(autoTimer);
+  syncAutoBtn();
+  updateCameraHud();
+  // Keep the cross-tab lock until the in-flight request finishes.
+  while (scanBusy) await wait(25);
+  const release = autoLockRelease;
+  autoLockRelease = null;
+  release?.();
+}
+
+async function toggleAuto() {
+  if (autoOn || autoStarting) {
+    await stopAuto();
+    scannerLog("Auto-scan disabled");
+    return;
+  }
+  if (autoLockRelease) return;
+  autoStarting = true;
+  const run = async lock => {
+    if (!autoStarting) return;
+    autoStarting = false;
+    if (!lock) {
+      scannerLog("Auto is already running in another tab. Stop it there before switching tabs.", "warn", "other-tab");
+      return;
+    }
+    const stopped = new Promise(resolve => { autoLockRelease = resolve; });
+    autoOn = true;
+    autoStatus = "finding cards";
+    autoSeenSignatures = [];
+    autoEmptyPasses = 0;
+    syncAutoBtn();
+    updateCameraHud();
+    scannerLog("Auto enabled in this tab", "success");
+    scheduleAuto(0);
+    await stopped;
+  };
+  if (navigator.locks) {
+    await navigator.locks.request("cardscan-camera", { ifAvailable: true }, run);
+  } else {
+    await run(true);
+  }
+}
+
+async function scan() {
+  return withScannerLock(() => scanCameraFrame(false));
+}
+
+async function poll() {
+  try {
+    const s = await getJSON("/api/state");
+    serverState = s;
+    if (serverReachable !== true) {
+      scannerLog(`Recognition server connected · ${s.ocr_backend} · ${s.physical_printings} printings`, "success");
+    }
+    serverReachable = true;
+    $("counts").textContent = `${s.ocr_backend || "OCR loading"} · ${s.physical_printings || 0} physical printings`;
+    if (!scanBusy && s.last && (s.last.file || s.last.ts) !== lastTs) {
+      lastTs = s.last.file || s.last.ts;
+      lastRes = s.last;
+      renderResult(s.last);
+      loadHistory();
+    }
+    updateCameraHud();
+  } catch (e) {
+    if (serverReachable !== false) scannerLog(`Recognition server unreachable: ${e.message}`, "error");
+    serverReachable = false;
+    $("dot").className = "dot";
+    $("status").textContent = "recognition server unreachable";
+  }
+}
+
+function syncAutoBtn() {
+  const b = $("autoBtn");
+  b.textContent = "Auto: " + (autoOn ? "on" : "off");
+  b.classList.toggle("on", autoOn);
+}
+
+$("scanBtn").onclick = scan;
+$("sceneBtn").onclick = () => withScannerLock(scanScene);
+$("photoBtn").onclick = () => $("imageInput").click();
+$("imageInput").onchange = e => withScannerLock(() => scanPhoto(e.target.files?.[0]));
+$("enableCameraBtn").onclick = async () => {
+  try {
+    await startBrowserCamera($("cameraSelect").value || null, false);
+  } catch (error) {
+    scannerLog(`Camera access failed: ${error.message}`, "error");
+    toast("Camera access failed: " + error.message);
+    updateCameraHud();
+  }
+};
+$("cameraSelect").onchange = async event => {
+  try {
+    await startBrowserCamera(event.target.value, false);
+  } catch (error) {
+    scannerLog(`Camera switch failed: ${error.message}`, "error");
+    toast("Could not switch camera: " + error.message);
+  }
+};
+$("autoBtn").onclick = () => toggleAuto().catch(error => {
+  autoStarting = false;
+  scannerLog(`Auto failed: ${error.message}`, "error");
+});
+window.addEventListener("pagehide", () => { void stopAuto(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "s" || e.key === "S" || e.key === " ") { e.preventDefault(); scan(); }
+  if (e.key === "a" || e.key === "A") $("autoBtn").click();
+});
+
+scannerLog("Scanner UI loaded; connecting to the recognition server…");
+loadHistory();
+poll();
+// Scan responses update the initiating tab directly; this poll only keeps
+// status and other tabs synchronized, so four requests per second was wasteful.
+setInterval(poll, 1000);
+startBrowserCamera().then(() => {
+  if (new URLSearchParams(location.search).get("autostart") === "1" && !autoOn) {
+    $("autoBtn").click();
+  }
+}).catch(error => {
+  $("enableCameraBtn").textContent = "Enable camera";
+  $("status").textContent = "Click Enable camera and allow browser access";
+  scannerLog(`Camera not started: ${error.message}`, "warn");
+  console.warn("Browser camera not started:", error);
+  updateCameraHud();
+});
+</script>
+</body>
+</html>
