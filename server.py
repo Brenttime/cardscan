@@ -1273,7 +1273,11 @@ def init_ocr():
                 "Global.use_cls": False,
                 "Global.use_rec": True,
                 "Global.log_level": "ERROR",
-                "EngineConfig.onnxruntime.intra_op_num_threads": 8,
+                # Oversubscribing cores (the old fixed 8) stalls ONNX on small
+                # hosts; match the machine unless CARDSCAN_OCR_THREADS says so.
+                "EngineConfig.onnxruntime.intra_op_num_threads": int(
+                    os.environ.get("CARDSCAN_OCR_THREADS")
+                    or max(1, min(8, os.cpu_count() or 4))),
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,
             })
             # Pay lazy graph/setup costs during startup, never on scan one.
@@ -2617,8 +2621,15 @@ def scan_image(image, source="image", started=None, pick_ms=0,
     fpath = os.path.join(OUT_DIR, fname)
 
     # Preserve the selected diagnostic crop without expensive enhancement.
-    save_future = _SAVE_EXECUTOR.submit(
-        lambda im: im.save(fpath, quality=90), ocr_crop.copy())
+    # Headless sidecars (CARDSCAN_KEEP_CAPTURES=0) skip it: the crop is only
+    # for the standalone UI, and would otherwise accumulate forever.
+    if os.environ.get("CARDSCAN_KEEP_CAPTURES", "1") == "0":
+        from concurrent.futures import Future
+        save_future = Future()
+        save_future.set_result(None)
+    else:
+        save_future = _SAVE_EXECUTOR.submit(
+            lambda im: im.save(fpath, quality=90), ocr_crop.copy())
     oracle_card = bool(name and name in ORACLE)
     if printing_checked:
         exact_card = dict(printing_hint) if printing_hint is not None else None
@@ -3106,43 +3117,55 @@ def _batch_scene_printings(images, titles):
     # Uniform narrow strips sweep the lower card instead of assuming one
     # frame's footer percentage. Their equal widths batch efficiently and
     # isolate the collector digits from artist/copyright text.
-    variants = tuple(
-        (0.00, 0.22, y0, min(0.99, y0 + 0.025), 160)
-        for y0 in (0.76, 0.78, 0.80, 0.82, 0.84,
-                   0.86, 0.88, 0.90, 0.92, 0.94)
-    )
-    strips, owners = [], []
-    for owner in unresolved:
-        image = images[owner]
-        for x0, x1, y0, y1, target_h in variants:
-            strip = image.crop((int(image.width * x0), int(image.height * y0),
-                                int(image.width * x1), int(image.height * y1)))
-            if strip.width < 8 or strip.height < 4:
-                continue
-            strip = ImageOps.autocontrast(strip.convert("RGB"))
-            target_w = max(64, round(strip.width * target_h / strip.height))
-            strip = strip.resize((target_w, target_h), LANCZOS)
-            strips.append(np.asarray(strip))
-            owners.append(owner)
-    texts, confidences = _recognize_scene_strips(strips)
+    #
+    # Staged: the modern-frame footer rows (0.88-0.94) resolve most cards, so
+    # they run first; only owners still unresolved pay for the upper sweep.
+    # (Measured: shrinking strips to the model's 48 px loses collector digits;
+    # the 160 px upscale + LANCZOS is load-bearing.)
+    stages = ((0.88, 0.90, 0.92, 0.94, 0.86),
+              (0.76, 0.78, 0.80, 0.82, 0.84))
     raws = [[] for _ in images]
-    for owner, raw, confidence in zip(owners, texts, confidences):
-        if raw and float(confidence) >= 0.45:
-            raws[owner].append(raw)
-    for owner in unresolved:
-        name = titles[owner][0]
-        numbers = _footer_numbers(raws[owner])
-        codes = _footer_codes(raws[owner])
-        printing = _resolve_footer_candidates(norm_name(name), codes, numbers)
-        evidence[owner] = {"collector": raws[owner], "set": []}
-        if printing is not None:
-            card = _printing_face(printing, name)
-            hints[owner] = card
-            evidence[owner].update({
-                "set_code": card.get("set"),
-                "collector_number": normalize_collector(card.get("num")),
-                "resolved_by": "title+set+collector",
-            })
+    pending = list(unresolved)
+    for stage in stages:
+        if not pending:
+            break
+        strips, owners = [], []
+        for owner in pending:
+            image = images[owner]
+            for y0 in stage:
+                strip = image.crop((0, int(image.height * y0),
+                                    int(image.width * 0.22),
+                                    int(image.height * min(0.99, y0 + 0.025))))
+                if strip.width < 8 or strip.height < 4:
+                    continue
+                strip = ImageOps.autocontrast(strip.convert("RGB"))
+                target_h = 160
+                target_w = max(64, round(strip.width * target_h / strip.height))
+                strip = strip.resize((target_w, target_h), LANCZOS)
+                strips.append(np.asarray(strip))
+                owners.append(owner)
+        texts, confidences = _recognize_scene_strips(strips)
+        for owner, raw, confidence in zip(owners, texts, confidences):
+            if raw and float(confidence) >= 0.45:
+                raws[owner].append(raw)
+        still = []
+        for owner in pending:
+            name = titles[owner][0]
+            numbers = _footer_numbers(raws[owner])
+            codes = _footer_codes(raws[owner])
+            printing = _resolve_footer_candidates(norm_name(name), codes, numbers)
+            evidence[owner] = {"collector": raws[owner], "set": []}
+            if printing is not None:
+                card = _printing_face(printing, name)
+                hints[owner] = card
+                evidence[owner].update({
+                    "set_code": card.get("set"),
+                    "collector_number": normalize_collector(card.get("num")),
+                    "resolved_by": "title+set+collector",
+                })
+            else:
+                still.append(owner)
+        pending = still
     return hints, evidence
 
 
@@ -3372,6 +3395,11 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(APP_DIR, "index.html"), "rb") as f:
                 self._send(200, f.read(), "text/html; charset=utf-8",
                            {"Cache-Control": "no-store"})
+        elif path == "/api/health":
+            self._json({"ok": _OCR_ENGINE is not None,
+                        "ocr_backend": _OCR_BACKEND,
+                        "physical_printings": len(PRINTINGS)},
+                       200 if _OCR_ENGINE is not None else 503)
         elif path == "/stream":
             self._mjpeg()
         elif path == "/api/state":
