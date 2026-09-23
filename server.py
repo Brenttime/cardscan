@@ -2862,7 +2862,7 @@ def _scene_signature(image, box=None):
     return np.rint(vector * (1000.0 / norm)).astype(np.int16).tolist()
 
 
-def detect_uploaded_scene(raw):
+def detect_uploaded_scene(raw, keep_images=False):
     """Detect and assess every complete card candidate in one overview."""
     started = time.time()
     if not raw:
@@ -2887,6 +2887,7 @@ def detect_uploaded_scene(raw):
     detected = time.time()
 
     assessed = []
+    kept = []
     for number, candidate in enumerate(candidates, 1):
         x, y, w, h = candidate["box"]
         if candidate.get("quad"):
@@ -2951,15 +2952,95 @@ def detect_uploaded_scene(raw):
             "footer_glare": round(footer_glare, 3),
             "signature": _scene_signature(card_image),
         })
+        if keep_images:
+            kept.append(card_image)
 
+    extra = {"_images": kept} if keep_images else {}
     return {
         "ok": True,
         "frame": {"width": image.width, "height": image.height},
         "candidates": assessed,
+        **extra,
         "timings": {
             "prepare_ms": int((prepared - started) * 1000),
             "detect_ms": int((detected - prepared) * 1000),
             "total_ms": int((time.time() - started) * 1000),
+        },
+    }
+
+
+# Identity cache for the live scanner: artwork signature -> finished result.
+# A card that stays on the table is answered from here in microseconds, so only
+# genuinely new cards pay for OCR. Signatures are position-free; similarity
+# >= 0.97 on the 12x8 art grid (cross-card max measured ~0.5).
+_IDENTITY_CACHE = deque(maxlen=64)
+_IDENTITY_SIM = 0.97
+
+
+def _signature_similarity(a, b):
+    if not a or not b or len(a) != len(b):
+        return -1.0
+    va = np.asarray(a, dtype=np.float32)
+    vb = np.asarray(b, dtype=np.float32)
+    na, nb = float(np.linalg.norm(va)), float(np.linalg.norm(vb))
+    if na <= 0 or nb <= 0:
+        return -1.0
+    return float(va @ vb) / (na * nb)
+
+
+def _cached_identity(signature):
+    for entry in reversed(_IDENTITY_CACHE):
+        if _signature_similarity(signature, entry["signature"]) >= _IDENTITY_SIM:
+            return entry["result"]
+    return None
+
+
+def scan_frame(raw, max_cards=8):
+    """One request: detect every card, warp from the same decoded frame, read.
+
+    Replaces detect -> client crop -> base64 upload -> decode -> read: the
+    server already holds the full-resolution pixels, so the second round trip,
+    the JPEG re-encode and the second decode were pure overhead.
+    """
+    started = time.time()
+    detection = detect_uploaded_scene(raw, keep_images=True)
+    images = detection.pop("_images", [])
+    detected = time.time()
+    cards = detection.get("candidates") or []
+    todo, numbers, cached = [], [], {}
+    for cand, card_image in zip(cards, images):
+        if not cand.get("eligible") or card_image is None:
+            continue
+        hit = _cached_identity(cand.get("signature"))
+        if hit is not None:
+            cached[cand["number"]] = dict(hit, scene_number=cand["number"], cached=True)
+            continue
+        if len(todo) < max_cards:
+            todo.append(card_image)
+            numbers.append(cand["number"])
+    batch = (_scan_prepared_scene(todo, numbers, detected)
+             if todo else {"ok": True, "results": [], "timings": {}})
+    by_number = {r.get("scene_number"): r for r in batch.get("results") or []}
+    for cand in cards:
+        result = by_number.get(cand["number"])
+        if result and result.get("ok"):
+            _IDENTITY_CACHE.append({"signature": cand.get("signature"),
+                                    "result": {k: result.get(k) for k in (
+                                        "ok", "card", "identified", "title",
+                                        "footer_ocr", "printing_exact")}})
+    results = list(by_number.values()) + list(cached.values())
+    return {
+        "ok": True,
+        "frame": detection.get("frame"),
+        "candidates": cards,
+        "results": results,
+        "timings": {
+            "detect_ms": int((detected - started) * 1000),
+            "read_ms": int((time.time() - detected) * 1000),
+            "total_ms": int((time.time() - started) * 1000),
+            "read_cards": len(todo),
+            "cached_cards": len(cached),
+            **{f"batch_{k}": v for k, v in (batch.get("timings") or {}).items()},
         },
     }
 
@@ -2988,9 +3069,12 @@ def _batch_scene_titles(images):
         (0.030, 0.82, 0.025, 0.100, 96),
         (0.040, 0.80, 0.055, 0.120, 96),
     )
+    # Fast path: one title window per card. The second window joins the
+    # tight retry batch below, so only cards the first read missed pay for it.
+    first_pass = variants[:1] if os.environ.get("CARDSCAN_TITLE_FAST", "0") == "1" else variants
     strips, owners = [], []
     for owner, image in enumerate(images):
-        for x0, x1, y0, y1, target_h in variants:
+        for x0, x1, y0, y1, target_h in first_pass:
             strip = image.crop((int(image.width * x0), int(image.height * y0),
                                 int(image.width * x1), int(image.height * y1)))
             if strip.width < 8 or strip.height < 4:
@@ -3019,7 +3103,8 @@ def _batch_scene_titles(images):
                               for candidate in candidates) >= 12:
             continue
         image = images[owner]
-        for x0, x1, y0, y1 in (
+        extra = tuple((x0, x1, y0, y1) for x0, x1, y0, y1, _h in variants[len(first_pass):])
+        for x0, x1, y0, y1 in extra + (
                 (0.045, 0.80, 0.045, 0.140),
                 (0.050, 0.80, 0.090, 0.170),  # full-art title/subtitle layouts
                 (0.010, 0.95, 0.000, 0.090)):
@@ -3122,8 +3207,11 @@ def _batch_scene_printings(images, titles):
     # they run first; only owners still unresolved pay for the upper sweep.
     # (Measured: shrinking strips to the model's 48 px loses collector digits;
     # the 160 px upscale + LANCZOS is load-bearing.)
-    stages = ((0.88, 0.90, 0.92, 0.94, 0.86),
-              (0.76, 0.78, 0.80, 0.82, 0.84))
+    stages = tuple(
+        tuple(float(v) for v in stage.split(","))
+        for stage in os.environ.get(
+            "CARDSCAN_FOOTER_STAGES",
+            "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
     pending = list(unresolved)
     for stage in stages:
@@ -3213,6 +3301,11 @@ def scan_scene_batch(payload):
             image = image.crop((x, y, x + w, y + h))
         prepared.append(image.convert("RGB"))
         numbers.append(int(item.get("number") or len(numbers) + 1))
+    return _scan_prepared_scene(prepared, numbers, started)
+
+
+def _scan_prepared_scene(prepared, numbers, started):
+    """Batch titles + footers for already-upright card images."""
     decoded = time.time()
     titles = _batch_scene_titles(prepared)
     for index, (_name, _score, _raw, rotation) in enumerate(titles):
@@ -3240,7 +3333,11 @@ def scan_scene_batch(payload):
             # A compact batch sweep handles the common footer positions. If it
             # remains unresolved, run the broader staged footer sequence for
             # only that card rather than penalizing all five cards up front.
-            printing_checked=printing is not None)
+            # CARDSCAN_SCENE_FALLBACK=0 (live/sidecar): return "unresolved" at
+            # once and let the next auto pass retry, instead of spending 0.5-2 s
+            # on the per-card staged sweep inside a sub-second budget.
+            printing_checked=(printing is not None
+                              or os.environ.get("CARDSCAN_SCENE_FALLBACK", "1") == "0"))
         result["scene_number"] = number
         results.append(result)
     return {
@@ -3507,6 +3604,23 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     result = {"ok": False,
                               "error": f"invalid scene image: {exc}"}
+            finally:
+                _SCAN_LOCK.release()
+            result["request_ms"] = int((time.time() - t0) * 1000)
+            self._json(result)
+            return
+
+        if path == "/api/scan-frame":
+            t0 = time.time()
+            if not _SCAN_LOCK.acquire(timeout=3.0):
+                self._json({"ok": False, "retry": True,
+                            "error": "scanner busy"}, 429)
+                return
+            try:
+                try:
+                    result = scan_frame(raw)
+                except Exception as exc:
+                    result = {"ok": False, "error": f"invalid frame: {exc}"}
             finally:
                 _SCAN_LOCK.release()
             result["request_ms"] = int((time.time() - t0) * 1000)
