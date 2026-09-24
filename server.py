@@ -3244,9 +3244,17 @@ def _batch_scene_printings(images, titles):
             "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
     pending = list(unresolved)
-    for stage in stages:
+    for stage_index, stage in enumerate(stages):
         if not pending:
             break
+        if stage_index == 1:
+            # Retro-frame numbers sit on the copyright line; that single
+            # batched pass resolves far more than the upper modern sweep, so
+            # try it first and only sweep upward for what is still unknown.
+            _retro_footer_pass(images, titles, pending, raws, hints, evidence)
+            pending = [o for o in pending if hints[o] is None]
+            if not pending:
+                break
         strips, owners = [], []
         for owner in pending:
             image = images[owner]
@@ -3284,7 +3292,7 @@ def _batch_scene_printings(images, titles):
             else:
                 still.append(owner)
         pending = still
-    if pending:
+    if pending and len(stages) < 2:
         _retro_footer_pass(images, titles, pending, raws, hints, evidence)
     return hints, evidence
 
@@ -3295,7 +3303,9 @@ def _batch_scene_printings(images, titles):
 # the bottom-left corner the modern-frame sweep reads. Runs only for cards the
 # modern sweep could not resolve, so modern cards pay nothing.
 RETRO_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
-    "CARDSCAN_RETRO_ROWS", "0.855,0.845,0.865,0.835,0.875").split(","))
+    "CARDSCAN_RETRO_ROWS", "0.855,0.845").split(","))
+RETRO_X0 = float(os.environ.get("CARDSCAN_RETRO_X0", "0.35"))
+RETRO_H = int(os.environ.get("CARDSCAN_RETRO_H", "160"))  # 64 px loses digits
 
 
 def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
@@ -3303,13 +3313,13 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
     for owner in pending:
         image = images[owner]
         for y0 in RETRO_FOOTER_ROWS:
-            strip = image.crop((int(image.width * 0.35), int(image.height * y0),
+            strip = image.crop((int(image.width * RETRO_X0), int(image.height * y0),
                                 int(image.width * 0.95),
                                 int(image.height * min(0.99, y0 + 0.025))))
             if strip.width < 8 or strip.height < 4:
                 continue
             strip = ImageOps.autocontrast(strip.convert("RGB"))
-            strip = strip.resize((max(64, round(strip.width * 160 / strip.height)), 160), LANCZOS)
+            strip = strip.resize((max(64, round(strip.width * RETRO_H / strip.height)), RETRO_H), LANCZOS)
             strips.append(np.asarray(strip))
             owners.append(owner)
     texts, confidences = _recognize_scene_strips(strips)
