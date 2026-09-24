@@ -2995,6 +2995,36 @@ def _cached_identity(signature):
     return None
 
 
+_DEBUG_DIR = os.environ.get("CARDSCAN_DEBUG_DIR", "").strip()
+
+
+def _debug_log_frame(raw, result):
+    """Testing aid (CARDSCAN_DEBUG_DIR set): log one line per scan and keep
+    the uploaded frame + full JSON result so misses can be reviewed and
+    replayed. Off by default; never blocks or fails the scan."""
+    try:
+        t = result.get("timings") or {}
+        found = []
+        for r in result.get("results") or []:
+            c = r.get("card") or {}
+            found.append(f"{c.get('name') or r.get('title') or '?'}"
+                         f"[{c.get('set', '?')} {c.get('num') or c.get('number') or '?'}]"
+                         f"{'' if r.get('ok') else ' FAIL'}{' cached' if r.get('cached') else ''}")
+        n = len(result.get("candidates") or [])
+        stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+        print(f"[scan] {stamp} {result.get('request_ms')}ms detect={t.get('detect_ms')} "
+              f"read={t.get('read_ms')} cards={n} -> {'; '.join(found) or 'none'}"
+              f"{' ERR ' + str(result.get('error')) if not result.get('ok') else ''}", flush=True)
+        if _DEBUG_DIR:
+            os.makedirs(_DEBUG_DIR, exist_ok=True)
+            with open(os.path.join(_DEBUG_DIR, f"{stamp}.jpg"), "wb") as fh:
+                fh.write(raw)
+            with open(os.path.join(_DEBUG_DIR, f"{stamp}.json"), "w") as fh:
+                json.dump(result, fh, default=str, indent=1)
+    except Exception as exc:  # debugging must never break scanning
+        print(f"[scan] debug log failed: {exc}", flush=True)
+
+
 def scan_frame(raw, max_cards=8):
     """One request: detect every card, warp from the same decoded frame, read.
 
@@ -3254,7 +3284,60 @@ def _batch_scene_printings(images, titles):
             else:
                 still.append(owner)
         pending = still
+    if pending:
+        _retro_footer_pass(images, titles, pending, raws, hints, evidence)
     return hints, evidence
+
+
+# Retro / old-border frames (MH2 "retro frame", DMR, BRO retro artifacts, ...)
+# print the collector number at the RIGHT end of the copyright line
+# ("TM & (c) 2021 Wizards of the Coast 408"), about 86% down the card, not in
+# the bottom-left corner the modern-frame sweep reads. Runs only for cards the
+# modern sweep could not resolve, so modern cards pay nothing.
+RETRO_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
+    "CARDSCAN_RETRO_ROWS", "0.855,0.845,0.865,0.835,0.875").split(","))
+
+
+def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
+    strips, owners = [], []
+    for owner in pending:
+        image = images[owner]
+        for y0 in RETRO_FOOTER_ROWS:
+            strip = image.crop((int(image.width * 0.35), int(image.height * y0),
+                                int(image.width * 0.95),
+                                int(image.height * min(0.99, y0 + 0.025))))
+            if strip.width < 8 or strip.height < 4:
+                continue
+            strip = ImageOps.autocontrast(strip.convert("RGB"))
+            strip = strip.resize((max(64, round(strip.width * 160 / strip.height)), 160), LANCZOS)
+            strips.append(np.asarray(strip))
+            owners.append(owner)
+    texts, confidences = _recognize_scene_strips(strips)
+    retro = {owner: [] for owner in pending}
+    for owner, raw, confidence in zip(owners, texts, confidences):
+        if raw and float(confidence) >= 0.6:
+            # Only the trailing number is the collector number; the year in
+            # "(c) 2021" must not be read as one.
+            tail = re.findall(r"(\d{1,4}[a-z]?)\s*$", raw.strip())
+            if tail and not re.fullmatch(r"(19|20)\d\d", tail[0]):
+                retro[owner].append(tail[0])
+            raws[owner].append(raw)
+    for owner in pending:
+        name = titles[owner][0]
+        evidence[owner] = {"collector": raws[owner], "set": []}
+        numbers = list(dict.fromkeys(retro[owner]))
+        if not numbers:
+            continue
+        printing = _resolve_footer_candidates(norm_name(name), set(), numbers)
+        if printing is None:
+            continue
+        card = _printing_face(printing, name)
+        hints[owner] = card
+        evidence[owner].update({
+            "set_code": card.get("set"),
+            "collector_number": normalize_collector(card.get("num")),
+            "resolved_by": "title+collector (retro frame)",
+        })
 
 
 def scan_scene_batch(payload):
@@ -3624,6 +3707,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 _SCAN_LOCK.release()
             result["request_ms"] = int((time.time() - t0) * 1000)
+            _debug_log_frame(raw, result)
             self._json(result)
             return
 
