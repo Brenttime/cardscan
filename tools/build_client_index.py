@@ -1,0 +1,111 @@
+"""Build the compact index the in-browser Scrybox scanner resolves against.
+
+The browser pipeline (bindarr shared/clientScan) ports find_card_by_ocr and
+_resolve_footer_candidates. This script reuses server.py's own loaders so the
+client sees exactly the title list, exclusions, aliases and printing keys the
+server does, then drops everything the resolver does not read (rules text,
+images, faces...). Output is gzipped JSON, a few MB.
+
+    .venv/bin/python tools/build_client_index.py OUT_DIR [--model PATH]
+
+Writes OUT_DIR/scan-index.<hash>.json.gz, OUT_DIR/<model>.<hash>.onnx,
+OUT_DIR/rec-dict.<hash>.txt and OUT_DIR/manifest.json (the only unhashed file).
+"""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import server  # noqa: E402
+
+def _default_model():
+    # The recognizer the sidecar itself runs (RapidOCR's bundled PP-OCRv6 small).
+    import rapidocr
+    return os.path.join(os.path.dirname(rapidocr.__file__), "models",
+                        "PP-OCRv6_rec_small.onnx")
+
+
+def _hashed(out_dir, stem, ext, data):
+    digest = hashlib.sha256(data).hexdigest()[:12]
+    name = f"{stem}.{digest}{ext}"
+    for old in os.listdir(out_dir):
+        if old.startswith(stem + ".") and old.endswith(ext) and old != name:
+            os.remove(os.path.join(out_dir, old))
+    with open(os.path.join(out_dir, name), "wb") as fh:
+        fh.write(data)
+    return name, digest
+
+
+def build_index():
+    server.load_oracle()
+    server.load_printings()
+    names = list(server.NORM_LIST)
+    name_ix = {n: i for i, n in enumerate(names)}
+    canon = [server.norm_name(server.NORM_MAP[n]) for n in names]
+    # Printings referenced by any title (every printing has one).
+    pid, printings = {}, []
+
+    def pidx(p):
+        key = p["id"]
+        if key not in pid:
+            pid[key] = len(printings)
+            printings.append([p["id"], p["set"], str(p.get("num") or "")])
+        return pid[key]
+
+    by_title = {}
+    for title, matches in server.PRINTINGS_BY_TITLE.items():
+        by_title[title] = [pidx(p) for p in matches]
+    # server.PRINTINGS is keyed "set:num.lower()"; the client rebuilds that key
+    # from these two columns, so nothing else is shipped.
+    unique_alias = {
+        c: [[a, pidx(p)] for a, p in lst]
+        for c, lst in server.UNIQUE_ALIASES_BY_CANONICAL.items()}
+    return {
+        "v": 1,
+        "names": names,
+        # Aliases (printed/flavor names) resolve to their canonical title.
+        "canon": {str(i): c for i, c in enumerate(canon) if c != names[i]},
+        "excluded": sorted(server.EXCLUDED_NAMES),
+        "sets": list(server.SET_CODES),
+        "printings": printings,
+        "byTitle": by_title,
+        "uniqueAlias": unique_alias,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out_dir")
+    ap.add_argument("--model", default=None)
+    args = ap.parse_args()
+    args.model = args.model or _default_model()
+    os.makedirs(args.out_dir, exist_ok=True)
+    index = build_index()
+    raw = json.dumps(index, separators=(",", ":"), ensure_ascii=False).encode()
+    index_name, _ = _hashed(args.out_dir, "scan-index", ".json.gz",
+                            gzip.compress(raw, 9, mtime=0))
+
+    import onnxruntime  # the dictionary rides in the model's metadata
+    sess = onnxruntime.InferenceSession(args.model, providers=["CPUExecutionProvider"])
+    chars = sess.get_modelmeta().custom_metadata_map["character"]
+    dict_name, _ = _hashed(args.out_dir, "rec-dict", ".txt", chars.encode())
+    with open(args.model, "rb") as fh:
+        model_bytes = fh.read()
+    stem = os.path.splitext(os.path.basename(args.model))[0]
+    model_name, _ = _hashed(args.out_dir, stem, ".onnx", model_bytes)
+    manifest = {"v": 1, "index": index_name, "rec": model_name, "dict": dict_name,
+                "bytes": sum(os.path.getsize(os.path.join(args.out_dir, n))
+                             for n in (index_name, model_name, dict_name))}
+    with open(os.path.join(args.out_dir, "manifest.json"), "w") as fh:
+        json.dump(manifest, fh, indent=1)
+    print(json.dumps(manifest))
+
+
+if __name__ == "__main__":
+    main()
