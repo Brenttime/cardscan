@@ -3265,7 +3265,13 @@ def _batch_scene_titles(images):
 
 # Width of the lower-left footer sweep. 0.22 cut "DFT*EN" to "DFT" and split
 # "C 0050" on 625 px wide DFT cards; 0.30 still stops before the artist name.
-FOOTER_SWEEP_X1 = float(os.environ.get("CARDSCAN_FOOTER_X1", "0.30"))
+FOOTER_SWEEP_X1 = float(os.environ.get("CARDSCAN_FOOTER_X1", "0.22"))
+# Fallback for cards the normal sweep missed: a wider strip on the rows where
+# DFT-era collector/set lines sit. Only unresolved cards pay for it, and a
+# card the narrow sweep already resolves is never read differently.
+WIDE_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
+    "CARDSCAN_WIDE_ROWS", "0.85,0.865").split(",") if v)
+WIDE_FOOTER_X1 = float(os.environ.get("CARDSCAN_WIDE_X1", "0.30"))
 
 
 def _batch_scene_printings(images, titles):
@@ -3309,12 +3315,16 @@ def _batch_scene_printings(images, titles):
         tuple(float(v) for v in stage.split(","))
         for stage in os.environ.get(
             "CARDSCAN_FOOTER_STAGES",
-            "0.90,0.92,0.85;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
+            "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
     pending = list(unresolved)
+    stages = (stages[:1] + ((("wide",) + WIDE_FOOTER_ROWS),) + stages[1:]) if WIDE_FOOTER_ROWS else stages
     for stage_index, stage in enumerate(stages):
         if not pending:
             break
+        x1 = FOOTER_SWEEP_X1
+        if stage and stage[0] == "wide":
+            stage, x1 = stage[1:], WIDE_FOOTER_X1
         if stage_index == 1:
             # Retro-frame numbers sit on the copyright line; that single
             # batched pass resolves far more than the upper modern sweep, so
@@ -3328,7 +3338,7 @@ def _batch_scene_printings(images, titles):
             image = images[owner]
             for y0 in stage:
                 strip = image.crop((0, int(image.height * y0),
-                                    int(image.width * FOOTER_SWEEP_X1),
+                                    int(image.width * x1),
                                     int(image.height * min(0.99, y0 + 0.025))))
                 if strip.width < 8 or strip.height < 4:
                     continue
