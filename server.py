@@ -3263,6 +3263,11 @@ def _batch_scene_titles(images):
     return output
 
 
+# Width of the lower-left footer sweep. 0.22 cut "DFT*EN" to "DFT" and split
+# "C 0050" on 625 px wide DFT cards; 0.30 still stops before the artist name.
+FOOTER_SWEEP_X1 = float(os.environ.get("CARDSCAN_FOOTER_X1", "0.30"))
+
+
 def _batch_scene_printings(images, titles):
     """Resolve unique titles and batch collector strips for ambiguous cards."""
     hints = [None] * len(images)
@@ -3304,7 +3309,7 @@ def _batch_scene_printings(images, titles):
         tuple(float(v) for v in stage.split(","))
         for stage in os.environ.get(
             "CARDSCAN_FOOTER_STAGES",
-            "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
+            "0.90,0.92,0.85;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
     pending = list(unresolved)
     for stage_index, stage in enumerate(stages):
@@ -3323,7 +3328,7 @@ def _batch_scene_printings(images, titles):
             image = images[owner]
             for y0 in stage:
                 strip = image.crop((0, int(image.height * y0),
-                                    int(image.width * 0.22),
+                                    int(image.width * FOOTER_SWEEP_X1),
                                     int(image.height * min(0.99, y0 + 0.025))))
                 if strip.width < 8 or strip.height < 4:
                     continue
