@@ -2062,6 +2062,23 @@ def _resolve_footer_candidates(title_norm, codes, numbers):
             global_matches[printing.get("id")] = printing
     if len(global_matches) == 1:
         return next(iter(global_matches.values()))
+
+    # A readable set code is often fine while the tiny collector digits drop
+    # one character ("15" for 150). When the title has exactly one printing
+    # in exactly one of the read sets, that set already proves the printing.
+    # Sets with several printings of the title (showcase/retro variants)
+    # still need the number.
+    title_printings = PRINTINGS_BY_TITLE.get(title_norm, ())
+    if codes and len(title_printings) > 1:
+        in_set = {}
+        for code in codes:
+            hits = [p for p in title_printings if p.get("set") == code]
+            if len(hits) == 1:
+                in_set[hits[0].get("id")] = hits[0]
+            elif len(hits) > 1:
+                return None
+        if len(in_set) == 1:
+            return next(iter(in_set.values()))
     return None
 
 
