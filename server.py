@@ -484,7 +484,44 @@ def _edge_scene_candidates(image, gray_full=None):
     return candidates
 
 
-def _merge_scene_candidates(candidates, limit=8):
+def _box_touches_edge(box, frame):
+    x, y, w, h = box
+    fw, fh = frame
+    ex, ey = max(2, int(0.01 * fw)), max(2, int(0.01 * fh))
+    return x <= ex or y <= ey or x + w >= fw - ex or y + h >= fh - ey
+
+
+def _drop_art_windows(candidates):
+    """Drop landscape boxes that sit inside a larger portrait card box.
+
+    A card's artwork window is itself a closed, card-aspect rectangle, just
+    turned sideways. On a bright face the closed-face detector can score it
+    above the real card border, and the merge then discards the real card
+    as its "duplicate". Title OCR on the art finds nothing, and the frontend
+    shows a misleading hint. A sideways card never sits wholly inside a
+    much larger upright card, so the orientation mismatch is a safe tell.
+    """
+    kept = []
+    for candidate in candidates:
+        bx, by, bw, bh = candidate["box"]
+        inside_portrait = False
+        if bw > bh:
+            for other in candidates:
+                ox, oy, ow, oh = other["box"]
+                if oh <= ow or ow * oh < 1.8 * bw * bh:
+                    continue
+                ix = max(0, min(bx + bw, ox + ow) - max(bx, ox))
+                iy = max(0, min(by + bh, oy + oh) - max(by, oy))
+                if ix * iy >= 0.9 * bw * bh:
+                    inside_portrait = True
+                    break
+        if not inside_portrait:
+            kept.append(candidate)
+    return kept
+
+
+def _merge_scene_candidates(candidates, limit=8, frame=None):
+    candidates = _drop_art_windows(candidates)
     candidates = sorted(
         candidates,
         key=lambda item: (item["score"], item["box"][2] * item["box"][3]),
@@ -511,6 +548,15 @@ def _merge_scene_candidates(candidates, limit=8):
                     or (smaller and intersection / smaller >= 0.75)
                     or vertically_shifted_twin):
                 duplicate = True
+                # Deck boxes and sleeves give a second, slightly larger
+                # border that reaches the frame edge. Keep the nested twin
+                # that fits inside the frame instead of flagging the card
+                # as clipped.
+                if (frame and _box_touches_edge(existing["box"], frame)
+                        and not _box_touches_edge(candidate["box"], frame)
+                        and bw * bh >= 0.75 * ew * eh
+                        and candidate["score"] >= existing["score"] - 0.2):
+                    selected[selected.index(existing)] = candidate
                 break
         if not duplicate:
             selected.append(candidate)
@@ -2900,7 +2946,7 @@ def detect_uploaded_scene(raw, keep_images=False):
         candidates + _closed_face_scene_candidates(image, gray)
         + _border_scene_candidates(image, gray, image_array)
         + _chroma_scene_candidates(image, image_array)
-        + _edge_scene_candidates(image, gray))
+        + _edge_scene_candidates(image, gray), frame=image.size)
     detected = time.time()
 
     assessed = []
