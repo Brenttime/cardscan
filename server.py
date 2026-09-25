@@ -3143,7 +3143,7 @@ def _batch_scene_titles(images):
             if strip.width < 8 or strip.height < 4:
                 continue
             strip = ImageOps.autocontrast(strip.convert("RGB"))
-            target_h = 128
+            target_h = int(os.environ.get("CARDSCAN_TIGHT_H", "128"))
             strip = strip.resize((
                 max(64, round(strip.width * target_h / strip.height)),
                 target_h), LANCZOS)
@@ -3164,7 +3164,7 @@ def _batch_scene_titles(images):
     # angles, still in one recognition batch.
     retry_strips, retry_meta = [], []
     for owner, candidates in enumerate(results):
-        if candidates:
+        if candidates or os.environ.get("CARDSCAN_TITLE_ROTATE", "1") != "1":
             continue
         for angle in (90, -90, 180):
             rotated = images[owner].rotate(angle, expand=True)
