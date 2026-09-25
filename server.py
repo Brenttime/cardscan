@@ -484,7 +484,44 @@ def _edge_scene_candidates(image, gray_full=None):
     return candidates
 
 
-def _merge_scene_candidates(candidates, limit=8):
+def _box_touches_edge(box, frame):
+    x, y, w, h = box
+    fw, fh = frame
+    ex, ey = max(2, int(0.01 * fw)), max(2, int(0.01 * fh))
+    return x <= ex or y <= ey or x + w >= fw - ex or y + h >= fh - ey
+
+
+def _drop_art_windows(candidates):
+    """Drop landscape boxes that sit inside a larger portrait card box.
+
+    A card's artwork window is itself a closed, card-aspect rectangle, just
+    turned sideways. On a bright face the closed-face detector can score it
+    above the real card border, and the merge then discards the real card
+    as its "duplicate". Title OCR on the art finds nothing, and the frontend
+    shows a misleading hint. A sideways card never sits wholly inside a
+    much larger upright card, so the orientation mismatch is a safe tell.
+    """
+    kept = []
+    for candidate in candidates:
+        bx, by, bw, bh = candidate["box"]
+        inside_portrait = False
+        if bw > bh:
+            for other in candidates:
+                ox, oy, ow, oh = other["box"]
+                if oh <= ow or ow * oh < 1.8 * bw * bh:
+                    continue
+                ix = max(0, min(bx + bw, ox + ow) - max(bx, ox))
+                iy = max(0, min(by + bh, oy + oh) - max(by, oy))
+                if ix * iy >= 0.9 * bw * bh:
+                    inside_portrait = True
+                    break
+        if not inside_portrait:
+            kept.append(candidate)
+    return kept
+
+
+def _merge_scene_candidates(candidates, limit=8, frame=None):
+    candidates = _drop_art_windows(candidates)
     candidates = sorted(
         candidates,
         key=lambda item: (item["score"], item["box"][2] * item["box"][3]),
@@ -511,6 +548,15 @@ def _merge_scene_candidates(candidates, limit=8):
                     or (smaller and intersection / smaller >= 0.75)
                     or vertically_shifted_twin):
                 duplicate = True
+                # Deck boxes and sleeves give a second, slightly larger
+                # border that reaches the frame edge. Keep the nested twin
+                # that fits inside the frame instead of flagging the card
+                # as clipped.
+                if (frame and _box_touches_edge(existing["box"], frame)
+                        and not _box_touches_edge(candidate["box"], frame)
+                        and bw * bh >= 0.75 * ew * eh
+                        and candidate["score"] >= existing["score"] - 0.2):
+                    selected[selected.index(existing)] = candidate
                 break
         if not duplicate:
             selected.append(candidate)
@@ -2062,6 +2108,23 @@ def _resolve_footer_candidates(title_norm, codes, numbers):
             global_matches[printing.get("id")] = printing
     if len(global_matches) == 1:
         return next(iter(global_matches.values()))
+
+    # A readable set code is often fine while the tiny collector digits drop
+    # one character ("15" for 150). When the title has exactly one printing
+    # in exactly one of the read sets, that set already proves the printing.
+    # Sets with several printings of the title (showcase/retro variants)
+    # still need the number.
+    title_printings = PRINTINGS_BY_TITLE.get(title_norm, ())
+    if codes and len(title_printings) > 1:
+        in_set = {}
+        for code in codes:
+            hits = [p for p in title_printings if p.get("set") == code]
+            if len(hits) == 1:
+                in_set[hits[0].get("id")] = hits[0]
+            elif len(hits) > 1:
+                return None
+        if len(in_set) == 1:
+            return next(iter(in_set.values()))
     return None
 
 
@@ -2883,7 +2946,7 @@ def detect_uploaded_scene(raw, keep_images=False):
         candidates + _closed_face_scene_candidates(image, gray)
         + _border_scene_candidates(image, gray, image_array)
         + _chroma_scene_candidates(image, image_array)
-        + _edge_scene_candidates(image, gray))
+        + _edge_scene_candidates(image, gray), frame=image.size)
     detected = time.time()
 
     assessed = []
@@ -3143,7 +3206,7 @@ def _batch_scene_titles(images):
             if strip.width < 8 or strip.height < 4:
                 continue
             strip = ImageOps.autocontrast(strip.convert("RGB"))
-            target_h = 128
+            target_h = int(os.environ.get("CARDSCAN_TIGHT_H", "128"))
             strip = strip.resize((
                 max(64, round(strip.width * target_h / strip.height)),
                 target_h), LANCZOS)
@@ -3164,7 +3227,7 @@ def _batch_scene_titles(images):
     # angles, still in one recognition batch.
     retry_strips, retry_meta = [], []
     for owner, candidates in enumerate(results):
-        if candidates:
+        if candidates or os.environ.get("CARDSCAN_TITLE_ROTATE", "1") != "1":
             continue
         for angle in (90, -90, 180):
             rotated = images[owner].rotate(angle, expand=True)
@@ -3198,6 +3261,17 @@ def _batch_scene_titles(images):
         score, _confidence, name, raw, angle = max(candidates)
         output.append((name, score, raw, angle))
     return output
+
+
+# Width of the lower-left footer sweep. 0.22 cut "DFT*EN" to "DFT" and split
+# "C 0050" on 625 px wide DFT cards; 0.30 still stops before the artist name.
+FOOTER_SWEEP_X1 = float(os.environ.get("CARDSCAN_FOOTER_X1", "0.22"))
+# Fallback for cards the normal sweep missed: a wider strip on the rows where
+# DFT-era collector/set lines sit. Only unresolved cards pay for it, and a
+# card the narrow sweep already resolves is never read differently.
+WIDE_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
+    "CARDSCAN_WIDE_ROWS", "0.85,0.865").split(",") if v)
+WIDE_FOOTER_X1 = float(os.environ.get("CARDSCAN_WIDE_X1", "0.30"))
 
 
 def _batch_scene_printings(images, titles):
@@ -3244,9 +3318,13 @@ def _batch_scene_printings(images, titles):
             "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
     pending = list(unresolved)
+    stages = (stages[:1] + ((("wide",) + WIDE_FOOTER_ROWS),) + stages[1:]) if WIDE_FOOTER_ROWS else stages
     for stage_index, stage in enumerate(stages):
         if not pending:
             break
+        x1 = FOOTER_SWEEP_X1
+        if stage and stage[0] == "wide":
+            stage, x1 = stage[1:], WIDE_FOOTER_X1
         if stage_index == 1:
             # Retro-frame numbers sit on the copyright line; that single
             # batched pass resolves far more than the upper modern sweep, so
@@ -3260,7 +3338,7 @@ def _batch_scene_printings(images, titles):
             image = images[owner]
             for y0 in stage:
                 strip = image.crop((0, int(image.height * y0),
-                                    int(image.width * 0.22),
+                                    int(image.width * x1),
                                     int(image.height * min(0.99, y0 + 0.025))))
                 if strip.width < 8 or strip.height < 4:
                     continue
