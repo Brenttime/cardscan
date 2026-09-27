@@ -11,7 +11,9 @@ import server as s  # noqa: E402
 
 s.load_oracle(); s.load_printings(); s.init_ocr()
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-for path, want in ((f, "fra:298") for f in sorted(glob.glob(os.path.join(FIX, "fra-fblthp-*.jpg")))):
+frames = sorted(glob.glob(os.path.join(FIX, "fra-fblthp-*.jpg")))
+assert len(frames) == 2, frames   # never pass by matching nothing
+for path, want in ((f, "fra:298") for f in frames):
     s._IDENTITY_CACHE.clear()
     r = s.scan_frame(open(path, "rb").read())
     got = [f"{x['card']['set']}:{x['card']['num']}" for x in r["results"] if x.get("ok")]
