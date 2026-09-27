@@ -3134,6 +3134,21 @@ def _cached_identity(signature, box=None):
     return None
 
 
+def _client_gone(sock):
+    """True when the peer has closed its end (non-blocking peek sees EOF)."""
+    import socket
+    try:
+        sock.setblocking(False)
+        try:
+            return sock.recv(1, socket.MSG_PEEK) == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        finally:
+            sock.setblocking(True)
+    except OSError:
+        return True
+
+
 _DEBUG_DIR = os.environ.get("CARDSCAN_DEBUG_DIR", "").strip()
 
 
@@ -3873,6 +3888,16 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "scanner busy"}, 429)
                 return
             try:
+                # Waiting for the lock can take seconds; a client that gave up
+                # in the meantime (proxy aborted: auto stopped, tab closed)
+                # has closed the socket. Skip its frame instead of spending
+                # ~0.9 s of OCR on an answer nobody will read. A running OCR
+                # batch is not interrupted.
+                if _client_gone(self.connection):
+                    print(f"[scan] skipped: client disconnected after "
+                          f"{int((time.time() - t0) * 1000)}ms in queue", flush=True)
+                    self.close_connection = True
+                    return
                 try:
                     session = re.sub(r"[^\w-]", "", self.headers.get("X-Scan-Session") or "")[:60]
                     result = scan_frame(raw, session=session or None)
