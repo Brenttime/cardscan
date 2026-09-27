@@ -3038,6 +3038,79 @@ def detect_uploaded_scene(raw, keep_images=False):
 # >= 0.97 on the 12x8 art grid (cross-card max measured ~0.5).
 _IDENTITY_CACHE = deque(maxlen=64)
 _IDENTITY_SIM = 0.97
+# Artwork is not printing identity: reprints share art and differ only in the
+# footer. A cached answer is therefore reused only for a card that has stayed
+# in continuous view since it was proven — seen eligible in the previous frame
+# (within _IDENTITY_GAP_S) at about the same place. A frame without it, a
+# blurred/clipped view of it, or a jump across the frame ends the entry, so a
+# same-art replacement is always re-proven from its own title + footer.
+#
+# Even continuity cannot see a card swapped for a same-art reprint between two
+# frames at the same spot. So only answers the TITLE alone proves are cached
+# (the title has one physical printing, or one printed-title variant): for
+# those the art match only saves re-reading a title that has one answer. A
+# card whose printing needed its footer is re-read every time.
+# Scoped per camera session (X-Scan-Session), never shared across scanners.
+_IDENTITY_GAP_S = float(os.environ.get("CARDSCAN_IDENTITY_GAP_S", "2.5"))
+_IDENTITY_MOVE = 0.15   # max centre move between frames, fraction of diagonal
+_TITLE_PROVEN = ("unique physical printing", "unique printed title")
+_SESSION = {"id": None}
+
+
+def _box_centre(box):
+    x, y, w, h = box
+    return x + w / 2, y + h / 2
+
+
+def _set_identity_session(session):
+    """A different camera session (or none) starts with an empty cache."""
+    session = session or None
+    if session != _SESSION["id"] or session is None:
+        _IDENTITY_CACHE.clear()
+    _SESSION["id"] = session
+
+
+def _refresh_identity_cache(cards, frame, now):
+    """Keep only entries whose card is still plainly, unambiguously in view.
+
+    One-to-one: an entry follows exactly one candidate and a candidate carries
+    at most one entry. Two same-art candidates near one entry (or two entries
+    near one candidate) are ambiguous, and ambiguity drops the entry.
+    """
+    if not _IDENTITY_CACHE:
+        return
+    fw = (frame or {}).get("width") or 1
+    fh = (frame or {}).get("height") or 1
+    diag = (fw * fw + fh * fh) ** 0.5
+    near = {}
+    for ei, entry in enumerate(_IDENTITY_CACHE):
+        if now - entry.get("seen", 0) > _IDENTITY_GAP_S:
+            continue
+        ex, ey = _box_centre(entry["box"])
+        near[ei] = []
+        for ci, cand in enumerate(cards):
+            if not cand.get("box") or _signature_similarity(
+                    cand.get("signature"), entry["signature"]) < _IDENTITY_SIM:
+                continue
+            cx, cy = _box_centre(cand["box"])
+            if ((cx - ex) ** 2 + (cy - ey) ** 2) ** 0.5 <= _IDENTITY_MOVE * diag:
+                near[ei].append(ci)
+    claims = {}
+    for ei, cis in near.items():
+        for ci in cis:
+            claims[ci] = claims.get(ci, 0) + 1
+    keep = []
+    for ei, cis in near.items():
+        if len(cis) != 1 or claims[cis[0]] != 1:
+            continue
+        cand = cards[cis[0]]
+        if not cand.get("eligible"):
+            continue
+        entry = _IDENTITY_CACHE[ei]
+        entry["box"], entry["seen"] = cand["box"], now
+        keep.append(entry)
+    _IDENTITY_CACHE.clear()
+    _IDENTITY_CACHE.extend(keep)
 
 
 def _signature_similarity(a, b):
@@ -3051,11 +3124,29 @@ def _signature_similarity(a, b):
     return float(va @ vb) / (na * nb)
 
 
-def _cached_identity(signature):
+def _cached_identity(signature, box=None):
     for entry in reversed(_IDENTITY_CACHE):
-        if _signature_similarity(signature, entry["signature"]) >= _IDENTITY_SIM:
-            return entry["result"]
+        if _signature_similarity(signature, entry["signature"]) < _IDENTITY_SIM:
+            continue
+        if box is not None and tuple(entry["box"]) != tuple(box):
+            continue   # refreshed this frame onto a different candidate
+        return entry["result"]
     return None
+
+
+def _client_gone(sock):
+    """True when the peer has closed its end (non-blocking peek sees EOF)."""
+    import socket
+    try:
+        sock.setblocking(False)
+        try:
+            return sock.recv(1, socket.MSG_PEEK) == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        finally:
+            sock.setblocking(True)
+    except OSError:
+        return True
 
 
 _DEBUG_DIR = os.environ.get("CARDSCAN_DEBUG_DIR", "").strip()
@@ -3077,6 +3168,7 @@ def _debug_log_frame(raw, result):
         stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
         print(f"[scan] {stamp} {result.get('request_ms')}ms detect={t.get('detect_ms')} "
               f"read={t.get('read_ms')} cards={n} -> {'; '.join(found) or 'none'}"
+              f"{' via ' + result['client'] if result.get('client') else ''}"
               f"{' ERR ' + str(result.get('error')) if not result.get('ok') else ''}", flush=True)
         if _DEBUG_DIR:
             os.makedirs(_DEBUG_DIR, exist_ok=True)
@@ -3088,7 +3180,7 @@ def _debug_log_frame(raw, result):
         print(f"[scan] debug log failed: {exc}", flush=True)
 
 
-def scan_frame(raw, max_cards=8):
+def scan_frame(raw, max_cards=8, session=None):
     """One request: detect every card, warp from the same decoded frame, read.
 
     Replaces detect -> client crop -> base64 upload -> decode -> read: the
@@ -3100,11 +3192,13 @@ def scan_frame(raw, max_cards=8):
     images = detection.pop("_images", [])
     detected = time.time()
     cards = detection.get("candidates") or []
+    _set_identity_session(session)
+    _refresh_identity_cache(cards, detection.get("frame"), detected)
     todo, numbers, cached = [], [], {}
     for cand, card_image in zip(cards, images):
         if not cand.get("eligible") or card_image is None:
             continue
-        hit = _cached_identity(cand.get("signature"))
+        hit = _cached_identity(cand.get("signature"), cand.get("box"))
         if hit is not None:
             cached[cand["number"]] = dict(hit, scene_number=cand["number"], cached=True)
             continue
@@ -3116,8 +3210,10 @@ def scan_frame(raw, max_cards=8):
     by_number = {r.get("scene_number"): r for r in batch.get("results") or []}
     for cand in cards:
         result = by_number.get(cand["number"])
-        if result and result.get("ok"):
+        if (result and result.get("ok") and session
+                and (result.get("footer_ocr") or {}).get("resolved_by") in _TITLE_PROVEN):
             _IDENTITY_CACHE.append({"signature": cand.get("signature"),
+                                    "box": cand.get("box"), "seen": detected,
                                     "result": {k: result.get(k) for k in (
                                         "ok", "card", "identified", "title",
                                         "footer_ocr", "printing_exact")}})
@@ -3269,8 +3365,12 @@ FOOTER_SWEEP_X1 = float(os.environ.get("CARDSCAN_FOOTER_X1", "0.22"))
 # Fallback for cards the normal sweep missed: a wider strip on the rows where
 # DFT-era collector/set lines sit. Only unresolved cards pay for it, and a
 # card the narrow sweep already resolves is never read differently.
+# 0.82/0.835: a loose enclosing-border quad (card on a dark mat, sleeve edge)
+# lifts the collector line to ~82% of the box, where the 0.22 sweep cuts the
+# last digit of FRA's 4-digit numbers ("U 029" for U 0298). Measured on live
+# FRA frames: x=0.30 at 0.82 read "0298" 8/8 times.
 WIDE_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
-    "CARDSCAN_WIDE_ROWS", "0.85,0.865").split(",") if v)
+    "CARDSCAN_WIDE_ROWS", "0.85,0.865,0.82,0.835").split(",") if v)
 WIDE_FOOTER_X1 = float(os.environ.get("CARDSCAN_WIDE_X1", "0.30"))
 
 
@@ -3788,13 +3888,29 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "scanner busy"}, 429)
                 return
             try:
+                # Waiting for the lock can take seconds; a client that gave up
+                # in the meantime (proxy aborted: auto stopped, tab closed)
+                # has closed the socket. Skip its frame instead of spending
+                # ~0.9 s of OCR on an answer nobody will read. A running OCR
+                # batch is not interrupted.
+                if _client_gone(self.connection):
+                    print(f"[scan] skipped: client disconnected after "
+                          f"{int((time.time() - t0) * 1000)}ms in queue", flush=True)
+                    self.close_connection = True
+                    return
                 try:
-                    result = scan_frame(raw)
+                    session = re.sub(r"[^\w-]", "", self.headers.get("X-Scan-Session") or "")[:60]
+                    result = scan_frame(raw, session=session or None)
                 except Exception as exc:
                     result = {"ok": False, "error": f"invalid frame: {exc}"}
             finally:
                 _SCAN_LOCK.release()
             result["request_ms"] = int((time.time() - t0) * 1000)
+            # Sanitised here too: direct callers bypass the proxy's allowlist,
+            # and this string is printed into the log verbatim.
+            client = re.sub(r"[^\w .:=,/-]", "", self.headers.get("X-Scan-Client") or "")[:120]
+            if client:
+                result["client"] = client
             _debug_log_frame(raw, result)
             self._json(result)
             return
