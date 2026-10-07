@@ -3601,10 +3601,9 @@ def _batch_scene_printings(images, titles):
             numbers = _footer_numbers(raws[owner])
             codes = _footer_codes(raws[owner])
             group = _resolve_footer_group(norm_name(name), codes, numbers)
-            extra = evidence[owner].get("retro_extra")
-            evidence[owner] = {"collector": raws[owner], "set": []}
-            if extra:
-                evidence[owner]["retro_extra"] = extra
+            kept = {k: evidence[owner][k] for k in ("retro_extra", "retro_held")
+                    if evidence[owner].get(k)}
+            evidence[owner] = {"collector": raws[owner], "set": [], **kept}
             # Validated retro numbers stay constraints for every later sweep.
             if group and held[owner] and _strong_conflict(
                     norm_name(name), group[0], raws[owner], held[owner]):
@@ -3724,6 +3723,8 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence, held=None
         evidence[owner] = {"collector": raws[owner], "set": []}
         if extra[owner]:
             evidence[owner]["retro_extra"] = extra[owner]
+        if held[owner]:
+            evidence[owner]["retro_held"] = list(held[owner])
         numbers = list(retro[owner])
         if not numbers:
             continue
@@ -3831,8 +3832,12 @@ def _scan_prepared_scene(prepared, numbers, started):
             # CARDSCAN_SCENE_FALLBACK=0 (live/sidecar): return "unresolved" at
             # once and let the next auto pass retry, instead of spending 0.5-2 s
             # on the per-card staged sweep inside a sub-second budget.
+            # A choice, or validated old-frame numbers the batch could not
+            # reconcile, settles the card: the per-card fallback would read
+            # without those constraints (review R3-B1.2) and could pick.
             printing_checked=(printing is not None
                               or bool((evidence or {}).get("choices"))
+                              or bool((evidence or {}).get("retro_held"))
                               or os.environ.get("CARDSCAN_SCENE_FALLBACK", "1") == "0"))
         result["scene_number"] = number
         results.append(result)
