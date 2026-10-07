@@ -2210,11 +2210,13 @@ def _strong_numbers(raws):
     return strong
 
 
-def _strong_conflict(title_norm, printing, raws):
-    """Another physical footer of the title is named by strong evidence."""
+def _strong_conflict(title_norm, printing, raws, held=()):
+    """Another physical footer of the title is named by strong evidence.
+
+    held: validated old-frame collector numbers, always strong."""
     mine = _phys(printing)
     twins = {id(p) for p in physical_twins(title_norm, printing)}
-    strong = _strong_numbers(raws)
+    strong = _strong_numbers(raws) | set(held)
     codes, nums = set(_footer_codes(raws)), set(_footer_numbers(raws))
     for other in PRINTINGS_BY_TITLE.get(title_norm, ()):
         if id(other) in twins:
@@ -3551,6 +3553,7 @@ def _batch_scene_printings(images, titles):
             "CARDSCAN_FOOTER_STAGES",
             "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
+    held = defaultdict(list)    # owner -> validated old-frame numbers
     pending = list(unresolved)
     stages = (stages[:1] + ((("wide",) + WIDE_FOOTER_ROWS),) + stages[1:]) if WIDE_FOOTER_ROWS else stages
     for stage_index, stage in enumerate(stages):
@@ -3566,7 +3569,7 @@ def _batch_scene_printings(images, titles):
             # Retro-frame numbers sit on the copyright line; that single
             # batched pass resolves far more than the upper modern sweep, so
             # try it first and only sweep upward for what is still unknown.
-            _retro_footer_pass(images, titles, pending, raws, hints, evidence)
+            _retro_footer_pass(images, titles, pending, raws, hints, evidence, held)
             # A retro choice is settled too: no later sweep may replace it
             # (review R1-B1).
             pending = [o for o in pending if hints[o] is None
@@ -3598,7 +3601,14 @@ def _batch_scene_printings(images, titles):
             numbers = _footer_numbers(raws[owner])
             codes = _footer_codes(raws[owner])
             group = _resolve_footer_group(norm_name(name), codes, numbers)
+            extra = evidence[owner].get("retro_extra")
             evidence[owner] = {"collector": raws[owner], "set": []}
+            if extra:
+                evidence[owner]["retro_extra"] = extra
+            # Validated retro numbers stay constraints for every later sweep.
+            if group and held[owner] and _strong_conflict(
+                    norm_name(name), group[0], raws[owner], held[owner]):
+                group = None
             if group and len(group) > 1:
                 evidence[owner]["choices"] = _choice_evidence(group, name)
                 continue   # settled: only the user can split a footer twin
@@ -3616,7 +3626,7 @@ def _batch_scene_printings(images, titles):
         pending = still
     pending = [o for o in pending if not evidence[o].get("choices")]
     if pending and len(stages) < 2:
-        _retro_footer_pass(images, titles, pending, raws, hints, evidence)
+        _retro_footer_pass(images, titles, pending, raws, hints, evidence, held)
     return hints, evidence
 
 
@@ -3671,7 +3681,10 @@ RETRO_X0 = float(os.environ.get("CARDSCAN_RETRO_X0", "0.35"))
 RETRO_H = int(os.environ.get("CARDSCAN_RETRO_H", "160"))  # 64 px loses digits
 
 
-def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
+def _retro_footer_pass(images, titles, pending, raws, hints, evidence, held=None):
+    """held: owner -> validated old-frame collector numbers. They stay strong
+    evidence for every later sweep (review R2-NEW-B1)."""
+    held = held if held is not None else defaultdict(list)
     strips, owners, rows = [], [], []
     for owner in pending:
         image = images[owner]
@@ -3695,7 +3708,10 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
             # "(c) 2021" must not be read as one.
             number = retro_line_number(raw)
             if number:
+                number = normalize_collector(number)   # '050/249' -> 50
                 retro[owner][number] = max(retro[owner].get(number, 0), _retro_total(raw))
+                if number not in held[owner]:
+                    held[owner].append(number)
             # Only the legacy rows' text joins the general footer evidence;
             # the added old-frame rows count solely through retro_line_number
             # (review R1-B3: '7/5' P/T reads proved Grief H2R #7 later).
@@ -3712,11 +3728,14 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
         if not numbers:
             continue
         group = _resolve_footer_group(norm_name(name), set(), numbers)
-        # 'N/T': the printing's set must actually run to #T (review R1-B5).
-        total = max(retro[owner].values())
-        if group and total and any(SET_MAX.get(_phys(p)[0], 0) < total for p in group):
-            group = None
-        if group and _strong_conflict(norm_name(name), group[0], raws[owner] + extra[owner]):
+        # 'N/T': the printing's set must actually run to #T, using the total
+        # read with THAT number (review R1-B5, R2-NEW-S2).
+        if group:
+            total = retro[owner].get(_phys(group[0])[1], 0)
+            if total and SET_MAX.get(_phys(group[0])[0], 0) < total:
+                group = None
+        if group and _strong_conflict(norm_name(name), group[0], raws[owner],
+                                      held[owner]):
             group = None
         if group and len(group) > 1:
             evidence[owner]["choices"] = _choice_evidence(group, name)

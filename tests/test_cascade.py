@@ -73,6 +73,23 @@ with patch.object(server, "_recognize_scene_strips", rec):
     server._retro_footer_pass([blank], [("Damn", 1.0, "Damn", 0)], [0], raws, hints, ev)
 assert hints[0] and (hints[0]["set"], hints[0]["num"]) == ("mh2", "80"), "a set that runs to #T still resolves"
 
+# 3c. Astra review R2: validated retro numbers stay constraints; padded N/T
+# normalizes; each total belongs to its own number.
+def batch(title, rows, later=None):
+    rec, calls = staged(lambda n: (lambda i: rows[i - 2] if n == 2 and i >= 2 else (later or "zz") if n == 3 else "zz"))
+    with patch.object(server, "_recognize_scene_strips", rec):
+        return server._batch_scene_printings([blank], [(title, 1.0, title, 0)])
+h, e = batch("Damn", ["of the coast 80/303", "of the coast 89/184"], "89")
+assert h[0] is None and not e[0].get("choices"), (h[0] and h[0]["set"], e[0])
+h, e = batch("Damn", ["of the coast 80/505", "of the coast 89/184"])
+assert h[0] is None, h[0] and h[0]["set"]
+h, e = batch("Twisted Image", ["of the coast 50/249", "of the coast 408/999"])
+assert h[0] is None and len(e[0].get("choices") or []) == 2, e[0]
+h, e = batch("Twisted Image", ["of the coast 050/249", "of the coast 050/249"])
+assert h[0] is None and len(e[0].get("choices") or []) == 2, e[0]
+h, e = batch("Damn", ["7/5", "draw 7"], "zz")
+assert "retro_extra" in e[0], e[0]   # diagnostics survive later sweeps
+
 # 4. Saved frames (2026-10-07, Windows webcam): Twisted Image SOM 50/249 with
 # the List symbol. Old code: 'exact printing not resolved' forever. Now the
 # footer is proven and the user is asked som 50 vs plst SOM-50.
