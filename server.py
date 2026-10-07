@@ -1484,6 +1484,28 @@ PRINTINGS = {}         # normalized set:collector -> exact printing dict
 PRINTINGS_BY_ID = {}
 PRINTINGS_BY_TITLE = defaultdict(list)
 PRINTINGS_BY_TITLE_NUMBER = defaultdict(list)
+# (title, set as printed, number as printed) -> printings. Reprint-sheet sets
+# (The List / Mystery Booster 2, Scryfall 'plst', numbers like 'ODY-129')
+# print the ORIGINAL footer; their physical footer is the original's.
+PRINTINGS_BY_TITLE_PHYSICAL = defaultdict(list)
+SET_MAX = {}   # physical set -> highest plain collector number (N/T check)
+_SHEET_NUMBER = re.compile(r"^([a-z0-9]{2,6})-0*(\d+[a-z]?)[^a-z0-9]*$", re.I)
+
+
+def physical_footer(printing, set_codes=None):
+    """(set, number) the card physically prints in its footer.
+
+    Data-driven: a number '<SET>-<N>' whose prefix is ANOTHER known set code
+    is a reprint-sheet card carrying that set's footer. Printings that share
+    a title and a physical footer form a collision group that footer OCR can
+    never split."""
+    codes = set_codes if set_codes is not None else SET_CODE_LOOKUP
+    num = str(printing.get("num") or "")
+    match = _SHEET_NUMBER.match(num)
+    if match and match.group(1).lower() != printing.get("set") \
+            and match.group(1).lower() in codes:
+        return match.group(1).lower(), normalize_collector(match.group(2))
+    return printing.get("set"), normalize_collector(num)
 UNIQUE_ALIASES_BY_CANONICAL = defaultdict(list)
 SET_CODES = []
 SET_CODE_LOOKUP = set()
@@ -1659,6 +1681,18 @@ def load_printings():
     SET_CODE_LENGTHS = tuple(sorted({len(code) for code in SET_CODES},
                                     reverse=True))
     SET_CODE_RANK = {code: rank for rank, code in enumerate(SET_CODES)}
+    PRINTINGS_BY_TITLE_PHYSICAL.clear()
+    all_codes = SET_CODE_LOOKUP | {p.get("set") for p in PRINTINGS.values()}
+    for title, matches in PRINTINGS_BY_TITLE.items():
+        for printing in matches:
+            pset, pnum = physical_footer(printing, all_codes)
+            printing["_phys"] = (pset, pnum)
+            PRINTINGS_BY_TITLE_PHYSICAL[(title, pset, pnum)].append(printing)
+    SET_MAX.clear()
+    for printing in PRINTINGS.values():
+        pset, pnum = printing.get("_phys") or physical_footer(printing, all_codes)
+        if str(pnum).isdigit():
+            SET_MAX[pset] = max(SET_MAX.get(pset, 0), int(pnum))
     log(f"printing index loaded: {len(PRINTINGS)} exact printings, "
         f"{added_aliases} unambiguous printed/flavor aliases in "
         f"{time.time() - t0:.1f}s")
@@ -2085,47 +2119,120 @@ def _footer_codes(raws):
     return codes
 
 
-def _resolve_footer_candidates(title_norm, codes, numbers):
-    """Return one printing only when footer evidence has one valid identity."""
+def _phys(printing):
+    return printing.get("_phys") or physical_footer(printing)
+
+
+def physical_twins(title_norm, printing):
+    """Every printing of the title with this printing's physical footer."""
+    pset, pnum = _phys(printing)
+    twins = PRINTINGS_BY_TITLE_PHYSICAL.get((title_norm, pset, pnum)) or [printing]
+    return twins if any(t is printing for t in twins) else [printing] + list(twins)
+
+
+def _group_of(title_norm, hits):
+    """One physical footer named -> its whole collision group, else None."""
+    keys = {_phys(p) for p in hits.values()}
+    if len(keys) != 1:
+        return None
+    return physical_twins(title_norm, next(iter(hits.values())))
+
+
+def _resolve_footer_group(title_norm, codes, numbers):
+    """Printings carrying the ONE physical footer the evidence names.
+
+    A list of one is a proven printing; a longer list is a collision group
+    (e.g. ODY 129 and The List ODY-129) that only a further discriminator or
+    the user may split. None = no single physical footer."""
+    title_prints = PRINTINGS_BY_TITLE.get(title_norm, ())
     exact = {}
     for code in codes:
         for number in numbers:
-            printing = PRINTINGS.get(f"{code}:{number}")
-            aliases = (printing or {}).get("aliases") or [
-                (printing or {}).get("name")]
-            if printing and any(norm_name(alias) == title_norm
-                                for alias in aliases if alias):
-                exact[printing.get("id")] = printing
-    if len(exact) == 1:
-        return next(iter(exact.values()))
+            for printing in PRINTINGS_BY_TITLE_PHYSICAL.get(
+                    (title_norm, code, normalize_collector(number)), ()):
+                # Same comparison as the old set:number key: the printed
+                # number string must match (suffixes included).
+                if str(_phys(printing)[1]).lower() == str(normalize_collector(number)).lower():
+                    exact[printing.get("id")] = printing
+    if exact:
+        group = _group_of(title_norm, exact)
+        if group is not None:
+            return group
 
     # A collector number can be accepted without readable set text only when
-    # title+number identifies one physical printing across the entire index.
+    # title+number identifies one physical footer across the entire index.
     global_matches = {}
     for number in numbers:
-        for printing in PRINTINGS_BY_TITLE_NUMBER.get(
-                (title_norm, number), []):
-            global_matches[printing.get("id")] = printing
-    if len(global_matches) == 1:
-        return next(iter(global_matches.values()))
+        n = normalize_collector(number)
+        for printing in title_prints:
+            if _phys(printing)[1] == n:
+                global_matches[printing.get("id")] = printing
+    if global_matches:
+        return _group_of(title_norm, global_matches)
 
     # A readable set code is often fine while the tiny collector digits drop
-    # one character ("15" for 150). When the title has exactly one printing
-    # in exactly one of the read sets, that set already proves the printing.
+    # one character ("15" for 150). When the title has exactly one physical
+    # footer in exactly one of the read sets, that set already proves it.
     # Sets with several printings of the title (showcase/retro variants)
     # still need the number.
-    title_printings = PRINTINGS_BY_TITLE.get(title_norm, ())
-    if codes and len(title_printings) > 1:
+    if codes and len(title_prints) > 1:
         in_set = {}
         for code in codes:
-            hits = [p for p in title_printings if p.get("set") == code]
-            if len(hits) == 1:
+            hits = [p for p in title_prints if _phys(p)[0] == code]
+            if len({_phys(p) for p in hits}) == 1:
                 in_set[hits[0].get("id")] = hits[0]
             elif len(hits) > 1:
                 return None
-        if len(in_set) == 1:
-            return next(iter(in_set.values()))
+        if in_set:
+            return _group_of(title_norm, in_set)
     return None
+
+
+def _resolve_footer_candidates(title_norm, codes, numbers):
+    """Return one printing only when footer evidence has one valid identity.
+
+    A collision group (several printings with the same physical footer) is
+    NOT one identity: None. Use _resolve_footer_group to see the group."""
+    group = _resolve_footer_group(title_norm, codes, numbers)
+    return group[0] if group and len(group) == 1 else None
+
+
+def _strong_numbers(raws):
+    """Numbers printed as 'N/T' or read in two separate strips (no years)."""
+    strong, seen = set(), defaultdict(set)
+    for i, raw in enumerate(raws):
+        for m in re.finditer(r"(?<![\d/])(\d{1,4})\s*/\s*(\d{2,4})(?![\d/])", raw.lower()):
+            if int(m.group(1)) <= int(m.group(2)) * 2 + 50:
+                strong.add(normalize_collector(m.group(1)))
+        for n in _footer_numbers([raw]):
+            seen[n].add(i)
+    strong |= {n for n, s in seen.items() if len(s) >= 2 and not re.fullmatch(r"(19|20)\d\d", n)}
+    return strong
+
+
+def _strong_conflict(title_norm, printing, raws, held=()):
+    """Another physical footer of the title is named by strong evidence.
+
+    held: validated old-frame collector numbers, always strong."""
+    mine = _phys(printing)
+    twins = {id(p) for p in physical_twins(title_norm, printing)}
+    strong = _strong_numbers(raws) | set(held)
+    codes, nums = set(_footer_codes(raws)), set(_footer_numbers(raws))
+    for other in PRINTINGS_BY_TITLE.get(title_norm, ()):
+        if id(other) in twins:
+            continue
+        oset, onum = _phys(other)
+        if onum == mine[1] and oset != mine[0]:
+            continue
+        if onum in strong or (oset in codes and onum in nums):
+            return True
+    return False
+
+
+def _choice_evidence(group, title):
+    return [{"id": p.get("id"), "set": p.get("set"), "num": p.get("num"),
+             "set_name": p.get("set_name"), "image": p.get("image")}
+            for p in group]
 
 
 def identify_unique_ocr_printing(ocr_text, resolved_title):
@@ -2148,6 +2255,11 @@ def identify_unique_ocr_printing(ocr_text, resolved_title):
         return None
     alias, printing = aliases[index]
     if alias != best_alias:
+        return None
+    # A unique printed alias still shares its physical footer with any
+    # reprint-sheet twin (review R1-B2: 'Leotau Grizalho' ARB 69 / plst
+    # ARB-69): leave it to the footer cascade and the user.
+    if len(physical_twins(norm_name(resolved_title), printing)) > 1:
         return None
     return _printing_face(printing, resolved_title)
 
@@ -2181,7 +2293,13 @@ def identify_exact_printing(crop, skew, title, early_scene_footer=False):
             crop, (variant,), skew))
         numbers = _footer_numbers(collector_raws)
         codes = _footer_codes(collector_raws)
-        printing = _resolve_footer_candidates(title_norm, codes, numbers)
+        group = _resolve_footer_group(title_norm, codes, numbers)
+        if group and len(group) > 1:
+            # A proven footer that several printings share: no further footer
+            # pass can split it. Stop and let the user choose.
+            return None, {"collector": collector_raws, "set": set_raws,
+                          "choices": _choice_evidence(group, title)}
+        printing = group[0] if group else None
         if printing:
             return _printing_face(printing, title), {
                 "collector": collector_raws, "set": set_raws,
@@ -2196,7 +2314,13 @@ def identify_exact_printing(crop, skew, title, early_scene_footer=False):
         all_raws = collector_raws + set_raws
         numbers = _footer_numbers(all_raws)
         codes = _footer_codes(all_raws)
-        printing = _resolve_footer_candidates(title_norm, codes, numbers)
+        group = _resolve_footer_group(title_norm, codes, numbers)
+        if group and len(group) > 1:
+            # A proven footer that several printings share: no further footer
+            # pass can split it. Stop and let the user choose.
+            return None, {"collector": collector_raws, "set": set_raws,
+                          "choices": _choice_evidence(group, title)}
+        printing = group[0] if group else None
         if printing:
             return _printing_face(printing, title), {
                 "collector": collector_raws, "set": set_raws,
@@ -2720,12 +2844,19 @@ def scan_image(image, source="image", started=None, pick_ms=0,
                     ocr_crop, ocr_skew, name,
                     early_scene_footer=scene_offset_geometry)
             visual_budget = (source == "scene-card"
+                             and not footer_ocr.get("choices")
                              and time.time() - t0 < SCAN_DEADLINE_S - 0.35)
             if oracle_card and exact_card is None and visual_budget:
                 reference_crop = (image if (title_geometry or {}).get("top_edge")
                                   else ocr_crop)
                 exact_card, visual_details = identify_visual_printing(
                     reference_crop, name)
+                # Footer twins (reprint sheets) share the official art scan;
+                # a visual match never picks between them.
+                if exact_card is not None and len(physical_twins(
+                        norm_name(name), PRINTINGS_BY_ID.get(exact_card.get("id"), exact_card))) > 1:
+                    exact_card = None
+                    visual_details = dict(visual_details or {}, status="footer twins")
                 if exact_card is not None:
                     footer_ocr = {
                         "collector": [], "set": [],
@@ -2737,7 +2868,7 @@ def scan_image(image, source="image", started=None, pick_ms=0,
                     }
                 else:
                     footer_ocr["visual"] = visual_details
-    if (oracle_card and exact_card is None
+    if (oracle_card and exact_card is None and not footer_ocr.get("choices")
             and source not in {"scene-card", "scene-batch"}):
         for width_scale, height_scale, expanded_crop in \
                 expanded_card_hypotheses(image, box):
@@ -2745,6 +2876,9 @@ def scan_image(image, source="image", started=None, pick_ms=0,
                 break
             candidate, candidate_footer = identify_exact_printing(
                 expanded_crop, skew, name)
+            if candidate_footer.get("choices"):
+                footer_ocr = candidate_footer
+                break
             if candidate is not None:
                 exact_card, footer_ocr = candidate, candidate_footer
                 footer_ocr["geometry_scale"] = {
@@ -2780,6 +2914,8 @@ def scan_image(image, source="image", started=None, pick_ms=0,
             "ok": False,
             "retry": True,
             "error": ("scan exceeded 900 ms deadline" if deadline_exceeded
+                      else "printing needs a choice" if (
+                          unresolved_printing and footer_ocr.get("choices"))
                       else "exact printing not resolved" if unresolved_printing
                       else "no confident card match"),
             "printing_exact": False,
@@ -3417,6 +3553,7 @@ def _batch_scene_printings(images, titles):
             "CARDSCAN_FOOTER_STAGES",
             "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84").split(";"))
     raws = [[] for _ in images]
+    held = defaultdict(list)    # owner -> validated old-frame numbers
     pending = list(unresolved)
     stages = (stages[:1] + ((("wide",) + WIDE_FOOTER_ROWS),) + stages[1:]) if WIDE_FOOTER_ROWS else stages
     for stage_index, stage in enumerate(stages):
@@ -3425,12 +3562,18 @@ def _batch_scene_printings(images, titles):
         x1 = FOOTER_SWEEP_X1
         if stage and stage[0] == "wide":
             stage, x1 = stage[1:], WIDE_FOOTER_X1
+        pending = [o for o in pending if not evidence[o].get("choices")]
+        if not pending:
+            break
         if stage_index == 1:
             # Retro-frame numbers sit on the copyright line; that single
             # batched pass resolves far more than the upper modern sweep, so
             # try it first and only sweep upward for what is still unknown.
-            _retro_footer_pass(images, titles, pending, raws, hints, evidence)
-            pending = [o for o in pending if hints[o] is None]
+            _retro_footer_pass(images, titles, pending, raws, hints, evidence, held)
+            # A retro choice is settled too: no later sweep may replace it
+            # (review R1-B1).
+            pending = [o for o in pending if hints[o] is None
+                       and not evidence[o].get("choices")]
             if not pending:
                 break
         strips, owners = [], []
@@ -3457,8 +3600,18 @@ def _batch_scene_printings(images, titles):
             name = titles[owner][0]
             numbers = _footer_numbers(raws[owner])
             codes = _footer_codes(raws[owner])
-            printing = _resolve_footer_candidates(norm_name(name), codes, numbers)
-            evidence[owner] = {"collector": raws[owner], "set": []}
+            group = _resolve_footer_group(norm_name(name), codes, numbers)
+            kept = {k: evidence[owner][k] for k in ("retro_extra", "retro_held")
+                    if evidence[owner].get(k)}
+            evidence[owner] = {"collector": raws[owner], "set": [], **kept}
+            # Validated retro numbers stay constraints for every later sweep.
+            if group and held[owner] and _strong_conflict(
+                    norm_name(name), group[0], raws[owner], held[owner]):
+                group = None
+            if group and len(group) > 1:
+                evidence[owner]["choices"] = _choice_evidence(group, name)
+                continue   # settled: only the user can split a footer twin
+            printing = group[0] if group else None
             if printing is not None:
                 card = _printing_face(printing, name)
                 hints[owner] = card
@@ -3470,8 +3623,9 @@ def _batch_scene_printings(images, titles):
             else:
                 still.append(owner)
         pending = still
+    pending = [o for o in pending if not evidence[o].get("choices")]
     if pending and len(stages) < 2:
-        _retro_footer_pass(images, titles, pending, raws, hints, evidence)
+        _retro_footer_pass(images, titles, pending, raws, hints, evidence, held)
     return hints, evidence
 
 
@@ -3480,17 +3634,60 @@ def _batch_scene_printings(images, titles):
 # ("TM & (c) 2021 Wizards of the Coast 408"), about 86% down the card, not in
 # the bottom-left corner the modern-frame sweep reads. Runs only for cards the
 # modern sweep could not resolve, so modern cards pay nothing.
+# 2003-2010 frames end the copyright line with 'N/T' ('... Coast LLC
+# 50/249'); on a loose (padded) outline that line sits at 0.865-0.88, below
+# the retro-border rows. Same batch, one more pair of strips.
 RETRO_FOOTER_ROWS = tuple(float(v) for v in os.environ.get(
-    "CARDSCAN_RETRO_ROWS", "0.855,0.845").split(","))
+    "CARDSCAN_RETRO_ROWS", "0.855,0.845,0.865,0.875").split(","))
+
+
+def _looks_like_copyright(raw):
+    return bool(re.search(r"wizard|coast|\b(19|20)\d\d\b|©|tm\s*&", raw, re.I))
+
+
+def retro_line_number(raw):
+    """Collector number at the right end of an old-frame copyright line.
+
+    'N/T' -> N (never the set total T). A bare trailing number counts only on
+    a line that looks like the copyright line and is not a (c) year. A clean
+    'N/T' on its own needs a plausible set total (T >= 40, N <= T), so a
+    power/toughness box ('4/3') never counts."""
+    text = str(raw or "").strip()
+    nt = re.search(r"(?<![\d/])(\d{1,4}[a-z]?)\s*/\s*(\d{2,4})\s*$", text, re.I)
+    if nt and re.fullmatch(r"(19|20)\d\d", nt.group(1)):
+        return None   # '(c) 2003/2010' is a year range, never a collector number
+    if _looks_like_copyright(text):
+        if nt:
+            n = int(re.sub(r"[a-z]", "", nt.group(1), flags=re.I))
+            return nt.group(1).lower() if n <= int(nt.group(2)) * 2 + 50 else None
+        tail = re.findall(r"(\d{1,4}[a-z]?)\s*$", text)
+        if tail and not re.fullmatch(r"(19|20)\d\d", tail[0]):
+            return tail[0]
+        return None
+    nt = re.search(r"(?<![\d/])(\d{1,3})\s*/\s*(\d{2,3})\s*$", text)
+    if nt and int(nt.group(2)) >= 40 and 1 <= int(nt.group(1)) <= int(nt.group(2)):
+        return str(int(nt.group(1)))
+    return None
+RETRO_LEGACY_ROWS = 2   # the first rows: the pre-2026-10 retro geometry
+
+
+def _retro_total(raw):
+    m = re.search(r"(?<![\d/])\d{1,4}[a-z]?\s*/\s*(\d{2,4})\s*$", str(raw or "").strip(), re.I)
+    return int(m.group(1)) if m else 0
+
+
 RETRO_X0 = float(os.environ.get("CARDSCAN_RETRO_X0", "0.35"))
 RETRO_H = int(os.environ.get("CARDSCAN_RETRO_H", "160"))  # 64 px loses digits
 
 
-def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
-    strips, owners = [], []
+def _retro_footer_pass(images, titles, pending, raws, hints, evidence, held=None):
+    """held: owner -> validated old-frame collector numbers. They stay strong
+    evidence for every later sweep (review R2-NEW-B1)."""
+    held = held if held is not None else defaultdict(list)
+    strips, owners, rows = [], [], []
     for owner in pending:
         image = images[owner]
-        for y0 in RETRO_FOOTER_ROWS:
+        for row, y0 in enumerate(RETRO_FOOTER_ROWS):
             strip = image.crop((int(image.width * RETRO_X0), int(image.height * y0),
                                 int(image.width * 0.95),
                                 int(image.height * min(0.99, y0 + 0.025))))
@@ -3500,23 +3697,51 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
             strip = strip.resize((max(64, round(strip.width * RETRO_H / strip.height)), RETRO_H), LANCZOS)
             strips.append(np.asarray(strip))
             owners.append(owner)
+            rows.append(row)
     texts, confidences = _recognize_scene_strips(strips)
-    retro = {owner: [] for owner in pending}
-    for owner, raw, confidence in zip(owners, texts, confidences):
+    retro = {owner: {} for owner in pending}
+    extra = {owner: [] for owner in pending}
+    for owner, row, raw, confidence in zip(owners, rows, texts, confidences):
         if raw and float(confidence) >= 0.6:
             # Only the trailing number is the collector number; the year in
             # "(c) 2021" must not be read as one.
-            tail = re.findall(r"(\d{1,4}[a-z]?)\s*$", raw.strip())
-            if tail and not re.fullmatch(r"(19|20)\d\d", tail[0]):
-                retro[owner].append(tail[0])
-            raws[owner].append(raw)
+            number = retro_line_number(raw)
+            if number:
+                number = normalize_collector(number)   # '050/249' -> 50
+                retro[owner][number] = max(retro[owner].get(number, 0), _retro_total(raw))
+                if number not in held[owner]:
+                    held[owner].append(number)
+            # Only the legacy rows' text joins the general footer evidence;
+            # the added old-frame rows count solely through retro_line_number
+            # (review R1-B3: '7/5' P/T reads proved Grief H2R #7 later).
+            if row < RETRO_LEGACY_ROWS:
+                raws[owner].append(raw)
+            else:
+                extra[owner].append(raw)
     for owner in pending:
         name = titles[owner][0]
         evidence[owner] = {"collector": raws[owner], "set": []}
-        numbers = list(dict.fromkeys(retro[owner]))
+        if extra[owner]:
+            evidence[owner]["retro_extra"] = extra[owner]
+        if held[owner]:
+            evidence[owner]["retro_held"] = list(held[owner])
+        numbers = list(retro[owner])
         if not numbers:
             continue
-        printing = _resolve_footer_candidates(norm_name(name), set(), numbers)
+        group = _resolve_footer_group(norm_name(name), set(), numbers)
+        # 'N/T': the printing's set must actually run to #T, using the total
+        # read with THAT number (review R1-B5, R2-NEW-S2).
+        if group:
+            total = retro[owner].get(_phys(group[0])[1], 0)
+            if total and SET_MAX.get(_phys(group[0])[0], 0) < total:
+                group = None
+        if group and _strong_conflict(norm_name(name), group[0], raws[owner],
+                                      held[owner]):
+            group = None
+        if group and len(group) > 1:
+            evidence[owner]["choices"] = _choice_evidence(group, name)
+            continue
+        printing = group[0] if group else None
         if printing is None:
             continue
         card = _printing_face(printing, name)
@@ -3607,7 +3832,12 @@ def _scan_prepared_scene(prepared, numbers, started):
             # CARDSCAN_SCENE_FALLBACK=0 (live/sidecar): return "unresolved" at
             # once and let the next auto pass retry, instead of spending 0.5-2 s
             # on the per-card staged sweep inside a sub-second budget.
+            # A choice, or validated old-frame numbers the batch could not
+            # reconcile, settles the card: the per-card fallback would read
+            # without those constraints (review R3-B1.2) and could pick.
             printing_checked=(printing is not None
+                              or bool((evidence or {}).get("choices"))
+                              or bool((evidence or {}).get("retro_held"))
                               or os.environ.get("CARDSCAN_SCENE_FALLBACK", "1") == "0"))
         result["scene_number"] = number
         results.append(result)
