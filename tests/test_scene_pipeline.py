@@ -70,9 +70,17 @@ class SceneIntegrationTests(unittest.TestCase):
             payload = payload_for(image.convert('RGB'), detected['candidates'])
         result = server.scan_scene_batch(payload)
         actual = {r['card']['id'] for r in result['results'] if r.get('ok')}
-        self.assertEqual(actual, SCENES[filename], json.dumps(result, ensure_ascii=False))
-        self.assertEqual(result['matched'], 5)
-        self.assertEqual(server.HISTORY.count(), 5)
+        # Diamond Pick-Axe LCI 143 has a The List twin (plst LCI-143) with the
+        # same physical footer: the cascade proves the footer and asks the
+        # user instead of picking the original (2026-10-07).
+        twin = '4ae30fa7-3d1d-417f-80d7-a668236cb2c1'
+        choices = [r for r in result['results'] if r.get('error') == 'printing needs a choice']
+        self.assertEqual(len(choices), 1, json.dumps(result, ensure_ascii=False))
+        self.assertIn(twin, {c['id'] for c in choices[0]['footer_ocr']['choices']})
+        self.assertIn('plst', {c['set'] for c in choices[0]['footer_ocr']['choices']})
+        self.assertEqual(actual, SCENES[filename] - {twin}, json.dumps(result, ensure_ascii=False))
+        self.assertEqual(result['matched'], 4)
+        self.assertEqual(server.HISTORY.count(), 4)
         # Record full latency; performance assertions belong in the standalone
         # replay benchmark so scheduler load cannot conceal correctness failures.
         print(f"five-card replay: {(time.perf_counter()-started)*1000:.0f} ms; batch={result['timings']}")

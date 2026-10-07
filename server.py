@@ -3775,6 +3775,7 @@ def _scan_prepared_scene(prepared, numbers, started):
             # once and let the next auto pass retry, instead of spending 0.5-2 s
             # on the per-card staged sweep inside a sub-second budget.
             printing_checked=(printing is not None
+                              or bool((evidence or {}).get("choices"))
                               or os.environ.get("CARDSCAN_SCENE_FALLBACK", "1") == "0"))
         result["scene_number"] = number
         results.append(result)
