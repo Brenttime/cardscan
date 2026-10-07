@@ -33,6 +33,46 @@ assert server.retro_line_number("TM & (c) 1993-2010") is None
 assert server.retro_line_number("4/3") is None
 assert server.retro_line_number("Wizards of the Coast 408") == "408"
 
+# 3b. Astra review R1 regressions (each reproduced a wrong printing).
+from unittest.mock import patch  # noqa: E402
+from PIL import Image  # noqa: E402
+blank = Image.new("RGB", (500, 700), "white")
+# B2: a unique printed alias with a footer twin is not a proof.
+assert server.identify_unique_ocr_printing("Leotau Grizalho", "Grizzled Leotau") is None
+# B4: '(c) 2003/2010' is a year range.
+assert server.retro_line_number("\u00a9 2003/2010") is None
+def staged(texts):
+    calls = []
+    def rec(strips):
+        calls.append(len(strips))
+        line = texts(len(calls))
+        return [line(i) if callable(line) else line for i in range(len(strips))], [1.0] * len(strips)
+    return rec, calls
+# B1: a retro choice is never replaced by a later sweep.
+rec, calls = staged(lambda n: {1: "zz", 2: "of the coast llc 129/350"}.get(n, "m12 092"))
+with patch.object(server, "_recognize_scene_strips", rec):
+    hints, ev = server._batch_scene_printings([blank], [("Diabolic Tutor", 1.0, "Diabolic Tutor", 0)])
+assert hints[0] is None and ev[0].get("choices"), (hints[0] and hints[0]["set"], ev[0])
+# B3: P/T and rules digits from the added retro rows never prove a printing.
+for name, line in [("Grief", "7/5"), ("Grief", "draw 7")]:
+    rec, calls = staged(lambda n: (lambda i: line if n == 2 and i >= 2 else "zz"))
+    with patch.object(server, "_recognize_scene_strips", rec):
+        hints, ev = server._batch_scene_printings([blank], [(name, 1.0, name, 0)])
+    assert hints[0] is None, (line, hints[0]["set"], hints[0]["num"])
+# B5: 'N/T' needs a set that runs to #T (DRC stops at 184).
+# (The retro pass itself; the later set-less global sweep is pre-existing
+# behaviour and unchanged.)
+rec, calls = staged(lambda n: (lambda i: "of the coast 89/303" if i >= 2 else "zz"))
+hints, ev, raws = [None], [{}], [[]]
+with patch.object(server, "_recognize_scene_strips", rec):
+    server._retro_footer_pass([blank], [("Damn", 1.0, "Damn", 0)], [0], raws, hints, ev)
+assert hints[0] is None and not ev[0].get("choices"), (hints[0], ev[0])
+rec, calls = staged(lambda n: (lambda i: "of the coast 80/303" if i >= 2 else "zz"))
+hints, ev, raws = [None], [{}], [[]]
+with patch.object(server, "_recognize_scene_strips", rec):
+    server._retro_footer_pass([blank], [("Damn", 1.0, "Damn", 0)], [0], raws, hints, ev)
+assert hints[0] and (hints[0]["set"], hints[0]["num"]) == ("mh2", "80"), "a set that runs to #T still resolves"
+
 # 4. Saved frames (2026-10-07, Windows webcam): Twisted Image SOM 50/249 with
 # the List symbol. Old code: 'exact printing not resolved' forever. Now the
 # footer is proven and the user is asked som 50 vs plst SOM-50.

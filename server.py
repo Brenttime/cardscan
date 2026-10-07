@@ -1488,6 +1488,7 @@ PRINTINGS_BY_TITLE_NUMBER = defaultdict(list)
 # (The List / Mystery Booster 2, Scryfall 'plst', numbers like 'ODY-129')
 # print the ORIGINAL footer; their physical footer is the original's.
 PRINTINGS_BY_TITLE_PHYSICAL = defaultdict(list)
+SET_MAX = {}   # physical set -> highest plain collector number (N/T check)
 _SHEET_NUMBER = re.compile(r"^([a-z0-9]{2,6})-0*(\d+[a-z]?)[^a-z0-9]*$", re.I)
 
 
@@ -1687,6 +1688,11 @@ def load_printings():
             pset, pnum = physical_footer(printing, all_codes)
             printing["_phys"] = (pset, pnum)
             PRINTINGS_BY_TITLE_PHYSICAL[(title, pset, pnum)].append(printing)
+    SET_MAX.clear()
+    for printing in PRINTINGS.values():
+        pset, pnum = printing.get("_phys") or physical_footer(printing, all_codes)
+        if str(pnum).isdigit():
+            SET_MAX[pset] = max(SET_MAX.get(pset, 0), int(pnum))
     log(f"printing index loaded: {len(PRINTINGS)} exact printings, "
         f"{added_aliases} unambiguous printed/flavor aliases in "
         f"{time.time() - t0:.1f}s")
@@ -2247,6 +2253,11 @@ def identify_unique_ocr_printing(ocr_text, resolved_title):
         return None
     alias, printing = aliases[index]
     if alias != best_alias:
+        return None
+    # A unique printed alias still shares its physical footer with any
+    # reprint-sheet twin (review R1-B2: 'Leotau Grizalho' ARB 69 / plst
+    # ARB-69): leave it to the footer cascade and the user.
+    if len(physical_twins(norm_name(resolved_title), printing)) > 1:
         return None
     return _printing_face(printing, resolved_title)
 
@@ -3556,7 +3567,10 @@ def _batch_scene_printings(images, titles):
             # batched pass resolves far more than the upper modern sweep, so
             # try it first and only sweep upward for what is still unknown.
             _retro_footer_pass(images, titles, pending, raws, hints, evidence)
-            pending = [o for o in pending if hints[o] is None]
+            # A retro choice is settled too: no later sweep may replace it
+            # (review R1-B1).
+            pending = [o for o in pending if hints[o] is None
+                       and not evidence[o].get("choices")]
             if not pending:
                 break
         strips, owners = [], []
@@ -3631,6 +3645,8 @@ def retro_line_number(raw):
     power/toughness box ('4/3') never counts."""
     text = str(raw or "").strip()
     nt = re.search(r"(?<![\d/])(\d{1,4}[a-z]?)\s*/\s*(\d{2,4})\s*$", text, re.I)
+    if nt and re.fullmatch(r"(19|20)\d\d", nt.group(1)):
+        return None   # '(c) 2003/2010' is a year range, never a collector number
     if _looks_like_copyright(text):
         if nt:
             n = int(re.sub(r"[a-z]", "", nt.group(1), flags=re.I))
@@ -3643,15 +3659,23 @@ def retro_line_number(raw):
     if nt and int(nt.group(2)) >= 40 and 1 <= int(nt.group(1)) <= int(nt.group(2)):
         return str(int(nt.group(1)))
     return None
+RETRO_LEGACY_ROWS = 2   # the first rows: the pre-2026-10 retro geometry
+
+
+def _retro_total(raw):
+    m = re.search(r"(?<![\d/])\d{1,4}[a-z]?\s*/\s*(\d{2,4})\s*$", str(raw or "").strip(), re.I)
+    return int(m.group(1)) if m else 0
+
+
 RETRO_X0 = float(os.environ.get("CARDSCAN_RETRO_X0", "0.35"))
 RETRO_H = int(os.environ.get("CARDSCAN_RETRO_H", "160"))  # 64 px loses digits
 
 
 def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
-    strips, owners = [], []
+    strips, owners, rows = [], [], []
     for owner in pending:
         image = images[owner]
-        for y0 in RETRO_FOOTER_ROWS:
+        for row, y0 in enumerate(RETRO_FOOTER_ROWS):
             strip = image.crop((int(image.width * RETRO_X0), int(image.height * y0),
                                 int(image.width * 0.95),
                                 int(image.height * min(0.99, y0 + 0.025))))
@@ -3661,24 +3685,38 @@ def _retro_footer_pass(images, titles, pending, raws, hints, evidence):
             strip = strip.resize((max(64, round(strip.width * RETRO_H / strip.height)), RETRO_H), LANCZOS)
             strips.append(np.asarray(strip))
             owners.append(owner)
+            rows.append(row)
     texts, confidences = _recognize_scene_strips(strips)
-    retro = {owner: [] for owner in pending}
-    for owner, raw, confidence in zip(owners, texts, confidences):
+    retro = {owner: {} for owner in pending}
+    extra = {owner: [] for owner in pending}
+    for owner, row, raw, confidence in zip(owners, rows, texts, confidences):
         if raw and float(confidence) >= 0.6:
             # Only the trailing number is the collector number; the year in
             # "(c) 2021" must not be read as one.
             number = retro_line_number(raw)
             if number:
-                retro[owner].append(number)
-            raws[owner].append(raw)
+                retro[owner][number] = max(retro[owner].get(number, 0), _retro_total(raw))
+            # Only the legacy rows' text joins the general footer evidence;
+            # the added old-frame rows count solely through retro_line_number
+            # (review R1-B3: '7/5' P/T reads proved Grief H2R #7 later).
+            if row < RETRO_LEGACY_ROWS:
+                raws[owner].append(raw)
+            else:
+                extra[owner].append(raw)
     for owner in pending:
         name = titles[owner][0]
         evidence[owner] = {"collector": raws[owner], "set": []}
-        numbers = list(dict.fromkeys(retro[owner]))
+        if extra[owner]:
+            evidence[owner]["retro_extra"] = extra[owner]
+        numbers = list(retro[owner])
         if not numbers:
             continue
         group = _resolve_footer_group(norm_name(name), set(), numbers)
-        if group and _strong_conflict(norm_name(name), group[0], raws[owner]):
+        # 'N/T': the printing's set must actually run to #T (review R1-B5).
+        total = max(retro[owner].values())
+        if group and total and any(SET_MAX.get(_phys(p)[0], 0) < total for p in group):
+            group = None
+        if group and _strong_conflict(norm_name(name), group[0], raws[owner] + extra[owner]):
             group = None
         if group and len(group) > 1:
             evidence[owner]["choices"] = _choice_evidence(group, name)
