@@ -1621,6 +1621,34 @@ def load_printings():
         printing["id"]: printing for printing in PRINTINGS.values()
         if printing.get("id")
     }
+    # Paper titles the Oracle title list lacks. Scryfall's oracle-cards bulk
+    # keeps ONE representative printing per card; when that one is digital
+    # (Smokestack -> VMA, Survival of the Fittest, Taiga...) the oracle
+    # builder drops the title and lists it as excluded, so OCR of a real
+    # paper card could never match (2026-10-07: Smokestack looped 10-15 s).
+    # Every printing here already passed is_scannable_physical_card, so its
+    # printed face names are real, scannable titles: index them. Data-driven,
+    # no per-card list. Env CARDSCAN_PAPER_TITLES=0 restores the old index.
+    added_paper = 0
+    if os.environ.get("CARDSCAN_PAPER_TITLES", "1") != "0":
+        for printing in PRINTINGS.values():  # before aliases (review R1-SF2)
+            faces = [f.get("name") for f in printing.get("faces") or []]
+            for title in [n for n in faces if n] or [printing.get("name")]:
+                if not title or title in ORACLE:
+                    continue
+                normalized = norm_name(title)
+                if not normalized or normalized in NORM_MAP:
+                    continue
+                ORACLE.add(sys.intern(title))
+                EXCLUDED_NAMES.discard(normalized)
+                NORM_MAP[normalized] = title
+                name_id = len(NORM_LIST)
+                NORM_LIST.append(normalized)
+                for gram in _name_grams(normalized):
+                    NGRAM_INDEX[gram].append(name_id)
+                added_paper += 1
+        log(f"paper titles missing from the oracle list indexed: {added_paper}")
+
     PRINTINGS_BY_TITLE.clear()
     PRINTINGS_BY_TITLE_NUMBER.clear()
     alias_targets = defaultdict(set)
