@@ -49,7 +49,8 @@ def _hashed(out_dir, stem, ext, data):
 #   [4] flags: 1 = variant treatment (showcase, extended art, borderless,
 #       inverted, etched, full art, a Scryfall promo_type such as boosterfun),
 #       2 = promo / reprint-product set, 4 = old card frame (1993/1997/2003:
-#       its collector number sits on the copyright line).
+#       its collector number sits on the copyright line), 8 = one finish only
+#       (a collector / bonus slot beside the set's two-finish main printing).
 # frame / promo_types are not in the printing index; they come from
 # DATA_DIR/default-cards.jsonl.gz when present (else flags 1/2 only).
 _VARIANT_FX = {"showcase", "extendedart", "inverted", "etched", "fullart"}
@@ -80,7 +81,7 @@ def _card_meta():
                     if not line.startswith("{"):
                         continue
                     c = json.loads(line)
-                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [], bool(c.get("full_art")))
+                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [], bool(c.get("full_art")), len(c.get("finishes") or ["nonfoil", "foil"]))
         else:
             print(f"warning: {path} missing; printing flags without frame/promo_types", file=sys.stderr)
     return _CARD_META
@@ -88,13 +89,17 @@ def _card_meta():
 
 def _variant_flags(p):
     fx = set(p.get("frame_effects") or [])
-    frame, promo_types, full_art = _card_meta().get(p.get("id"), (None, [], False))
+    frame, promo_types, full_art, finishes = _card_meta().get(p.get("id"), (None, [], False, 2))
     flags = 0
     # full_art is dropped by the printing index; it comes from default-cards.
     if fx & _VARIANT_FX or p.get("border_color") == "borderless" or full_art or promo_types:
         flags |= 1
     if frame in _OLD_FRAMES:
         flags |= 4
+    # One finish only (foil-only / nonfoil-only): a collector or bonus sheet
+    # slot beside the set's main two-finish printing (soa 102 / 167 vs 37).
+    if finishes == 1:
+        flags |= 8
     name = str(p.get("set_name") or "").lower()
     code = str(p.get("set") or "")
     # Scryfall promo sets are 'p' + the parent code (psos, pw25, pwcs).
