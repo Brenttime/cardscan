@@ -68,7 +68,7 @@ _OLD_FRAMES = {"1993", "1997", "2003"}
 
 
 def _card_meta():
-    # id -> (frame, promo_types) from Scryfall default-cards, if available.
+    # id -> (frame, promo_types, full_art) from Scryfall default-cards, if available.
     global _CARD_META
     if _CARD_META is None:
         _CARD_META = {}
@@ -80,7 +80,7 @@ def _card_meta():
                     if not line.startswith("{"):
                         continue
                     c = json.loads(line)
-                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [])
+                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [], bool(c.get("full_art")))
         else:
             print(f"warning: {path} missing; printing flags without frame/promo_types", file=sys.stderr)
     return _CARD_META
@@ -88,9 +88,10 @@ def _card_meta():
 
 def _variant_flags(p):
     fx = set(p.get("frame_effects") or [])
-    frame, promo_types = _card_meta().get(p.get("id"), (None, []))
+    frame, promo_types, full_art = _card_meta().get(p.get("id"), (None, [], False))
     flags = 0
-    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or p.get("full_art") or promo_types:
+    # full_art is dropped by the printing index; it comes from default-cards.
+    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or full_art or promo_types:
         flags |= 1
     if frame in _OLD_FRAMES:
         flags |= 4
