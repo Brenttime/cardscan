@@ -42,6 +42,72 @@ def _hashed(out_dir, stem, ext, data):
     return name, digest
 
 
+# Printing metadata for the scanner's printing GUESS (a title proven, its
+# printing not: the client picks the scan session's set, else the newest
+# regular printing). Appended columns; resolvers read only [id, set, num].
+#   [3] released_at as yyyymmdd (0 when unknown)
+#   [4] flags: 1 = variant treatment (showcase, extended art, borderless,
+#       inverted, etched, full art, a Scryfall promo_type such as boosterfun),
+#       2 = promo / reprint-product set, 4 = old card frame (1993/1997/2003:
+#       its collector number sits on the copyright line), 8 = one finish only
+#       (a collector / bonus slot beside the set's two-finish main printing).
+# frame / promo_types are not in the printing index; they come from
+# DATA_DIR/default-cards.jsonl.gz when present (else flags 1/2 only).
+_VARIANT_FX = {"showcase", "extendedart", "inverted", "etched", "fullart"}
+_PROMO_SET = ("promo", "secret lair", "the list", "mystery booster", "playtest",
+              "judge", "prerelease", "league", "arena", "championship", "store",
+              "play network", "magicfest", "gift", "bundle")
+
+
+def _released(p):
+    d = str(p.get("released_at") or "").replace("-", "")
+    return int(d) if d.isdigit() and len(d) == 8 else 0
+
+
+_CARD_META = None
+_OLD_FRAMES = {"1993", "1997", "2003"}
+
+
+def _card_meta():
+    # id -> (frame, promo_types, full_art) from Scryfall default-cards, if available.
+    global _CARD_META
+    if _CARD_META is None:
+        _CARD_META = {}
+        path = os.environ.get("CARDSCAN_DEFAULT_CARDS") or os.path.join(server.DATA_DIR, "default-cards.jsonl.gz")
+        if os.path.exists(path):
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip().rstrip(",")
+                    if not line.startswith("{"):
+                        continue
+                    c = json.loads(line)
+                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [], bool(c.get("full_art")), len(c.get("finishes") or ["nonfoil", "foil"]))
+        else:
+            print(f"warning: {path} missing; printing flags without frame/promo_types", file=sys.stderr)
+    return _CARD_META
+
+
+def _variant_flags(p):
+    fx = set(p.get("frame_effects") or [])
+    frame, promo_types, full_art, finishes = _card_meta().get(p.get("id"), (None, [], False, 2))
+    flags = 0
+    # full_art is dropped by the printing index; it comes from default-cards.
+    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or full_art or promo_types:
+        flags |= 1
+    if frame in _OLD_FRAMES:
+        flags |= 4
+    # One finish only (foil-only / nonfoil-only): a collector or bonus sheet
+    # slot beside the set's main two-finish printing (soa 102 / 167 vs 37).
+    if finishes == 1:
+        flags |= 8
+    name = str(p.get("set_name") or "").lower()
+    code = str(p.get("set") or "")
+    # Scryfall promo sets are 'p' + the parent code (psos, pw25, pwcs).
+    if any(w in name for w in _PROMO_SET) or (len(code) == 4 and code.startswith("p")):
+        flags |= 2
+    return flags
+
+
 def build_index():
     server.load_oracle()
     server.load_printings()
@@ -55,7 +121,8 @@ def build_index():
         key = p["id"]
         if key not in pid:
             pid[key] = len(printings)
-            printings.append([p["id"], p["set"], str(p.get("num") or "")])
+            printings.append([p["id"], p["set"], str(p.get("num") or ""),
+                              _released(p), _variant_flags(p)])
         return pid[key]
 
     by_title = {}
