@@ -47,7 +47,11 @@ def _hashed(out_dir, stem, ext, data):
 # regular printing). Appended columns; resolvers read only [id, set, num].
 #   [3] released_at as yyyymmdd (0 when unknown)
 #   [4] flags: 1 = variant treatment (showcase, extended art, borderless,
-#       inverted, etched, full art), 2 = promo / reprint-product set
+#       inverted, etched, full art, a Scryfall promo_type such as boosterfun),
+#       2 = promo / reprint-product set, 4 = old card frame (1993/1997/2003:
+#       its collector number sits on the copyright line).
+# frame / promo_types are not in the printing index; they come from
+# DATA_DIR/default-cards.jsonl.gz when present (else flags 1/2 only).
 _VARIANT_FX = {"showcase", "extendedart", "inverted", "etched", "fullart"}
 _PROMO_SET = ("promo", "secret lair", "the list", "mystery booster", "playtest",
               "judge", "prerelease", "league", "arena", "championship", "store",
@@ -59,11 +63,37 @@ def _released(p):
     return int(d) if d.isdigit() and len(d) == 8 else 0
 
 
+_CARD_META = None
+_OLD_FRAMES = {"1993", "1997", "2003"}
+
+
+def _card_meta():
+    # id -> (frame, promo_types) from Scryfall default-cards, if available.
+    global _CARD_META
+    if _CARD_META is None:
+        _CARD_META = {}
+        path = os.environ.get("CARDSCAN_DEFAULT_CARDS") or os.path.join(server.DATA_DIR, "default-cards.jsonl.gz")
+        if os.path.exists(path):
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip().rstrip(",")
+                    if not line.startswith("{"):
+                        continue
+                    c = json.loads(line)
+                    _CARD_META[c.get("id")] = (c.get("frame"), c.get("promo_types") or [])
+        else:
+            print(f"warning: {path} missing; printing flags without frame/promo_types", file=sys.stderr)
+    return _CARD_META
+
+
 def _variant_flags(p):
     fx = set(p.get("frame_effects") or [])
+    frame, promo_types = _card_meta().get(p.get("id"), (None, []))
     flags = 0
-    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or p.get("full_art"):
+    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or p.get("full_art") or promo_types:
         flags |= 1
+    if frame in _OLD_FRAMES:
+        flags |= 4
     name = str(p.get("set_name") or "").lower()
     code = str(p.get("set") or "")
     # Scryfall promo sets are 'p' + the parent code (psos, pw25, pwcs).
