@@ -42,6 +42,36 @@ def _hashed(out_dir, stem, ext, data):
     return name, digest
 
 
+# Printing metadata for the scanner's printing GUESS (a title proven, its
+# printing not: the client picks the scan session's set, else the newest
+# regular printing). Appended columns; resolvers read only [id, set, num].
+#   [3] released_at as yyyymmdd (0 when unknown)
+#   [4] flags: 1 = variant treatment (showcase, extended art, borderless,
+#       inverted, etched, full art), 2 = promo / reprint-product set
+_VARIANT_FX = {"showcase", "extendedart", "inverted", "etched", "fullart"}
+_PROMO_SET = ("promo", "secret lair", "the list", "mystery booster", "playtest",
+              "judge", "prerelease", "league", "arena", "championship", "store",
+              "play network", "magicfest", "gift", "bundle")
+
+
+def _released(p):
+    d = str(p.get("released_at") or "").replace("-", "")
+    return int(d) if d.isdigit() and len(d) == 8 else 0
+
+
+def _variant_flags(p):
+    fx = set(p.get("frame_effects") or [])
+    flags = 0
+    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or p.get("full_art"):
+        flags |= 1
+    name = str(p.get("set_name") or "").lower()
+    code = str(p.get("set") or "")
+    # Scryfall promo sets are 'p' + the parent code (psos, pw25, pwcs).
+    if any(w in name for w in _PROMO_SET) or (len(code) == 4 and code.startswith("p")):
+        flags |= 2
+    return flags
+
+
 def build_index():
     server.load_oracle()
     server.load_printings()
@@ -55,7 +85,8 @@ def build_index():
         key = p["id"]
         if key not in pid:
             pid[key] = len(printings)
-            printings.append([p["id"], p["set"], str(p.get("num") or "")])
+            printings.append([p["id"], p["set"], str(p.get("num") or ""),
+                              _released(p), _variant_flags(p)])
         return pid[key]
 
     by_title = {}
