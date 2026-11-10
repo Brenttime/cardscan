@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -87,12 +88,21 @@ def _card_meta():
     return _CARD_META
 
 
+# promo_types that name a product line or source material, not a printed
+# treatment: every Universes Beyond card carries 'universesbeyond' (and FIN its
+# game, 'ffvii'...), so counting them made the regular printing tie its own
+# showcase and blocked the first-look printing guess (2026-11-10, TRK).
+def _treatment_tags(promo_types):
+    return [t for t in promo_types
+            if t not in ("universesbeyond", "sourcematerial") and not re.fullmatch(r"ff[ivx]+|fftactics|ffcc", t)]
+
+
 def _variant_flags(p):
     fx = set(p.get("frame_effects") or [])
     frame, promo_types, full_art, finishes = _card_meta().get(p.get("id"), (None, [], False, 2))
     flags = 0
     # full_art is dropped by the printing index; it comes from default-cards.
-    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or full_art or promo_types:
+    if fx & _VARIANT_FX or p.get("border_color") == "borderless" or full_art or _treatment_tags(promo_types):
         flags |= 1
     if frame in _OLD_FRAMES:
         flags |= 4
