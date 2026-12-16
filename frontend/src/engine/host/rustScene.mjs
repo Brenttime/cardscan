@@ -441,8 +441,19 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       const record = (outcome, detail) => {
         trace.jobs.push({ ...journal(entry.job, outcome, { stage: 'read', ...detail }), ms: entry.ms });
       };
-      const failure = (reason) => {
+      const readJournal = (decoded) => ({
+        reads: decoded.map((d) => ({
+          stripId: d.stripId,
+          kind: d.kind,
+          role: d.role,
+          text: d.text,
+          confidence: d.confidence,
+          visible: d.visible,
+        })),
+      });
+      const failure = (reason, decoded = []) => {
         record('error', {
+          ...readJournal(decoded),
           attempt: entry.attempt,
           layout: entry.layout ?? null,
           rotation: entry.rotation ?? null,
@@ -466,12 +477,14 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       if (!run) entry.decoded = 0;
       const { oriented, layout, key } = entry;
       const t = clock.now();
+      // What the recognizer read, so a refusal at any later step can still be
+      // diagnosed from the raw bands.
+      const decodedSoFar = [];
       try {
         // 3a. Decode: B decodes each of this region's strips under the exact
         //     alphabet the recognizer emitted for this invocation.
-        const decoded = [];
         for (let i = 0; run && i < entry.recStrips.length; i++) {
-          const strip = entry.recStrips[i - cursor];
+          const strip = entry.recStrips[i];
           const d = await timed('decode', () =>
             Promise.resolve(
               bridge.identityDecode(
@@ -486,7 +499,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             ),
           );
           if (!d.ok) throw new EngineRefusal(fail('decode', d).error);
-          decoded.push({
+          decodedSoFar.push({
             ...d.value,
             stripId: strip.stripId,
             kind: strip.kind,
@@ -494,9 +507,17 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             visible: strip.visible,
           });
         }
-        entry.decoded = decoded.length;
+        entry.decoded = decodedSoFar.length;
 
-        // 3b. Resolve: B proves (or refuses) this region's reads.
+        // 3b. A band the recognizer read as nothing carries no evidence, by
+        //     the engine's own definition, and handing it over is invalid
+        //     input for the whole region. It is left out of the evidence and
+        //     journalled: the proof then asks for the band it is missing
+        //     instead of judging a blank as a blank reading.
+        const evidence = decodedSoFar.filter((d) => d.text.length > 0);
+        const discarded = decodedSoFar.filter((d) => d.text.length === 0);
+
+        // 3c. Resolve: B proves (or refuses) this region's reads.
         const decision = await timed('resolve', () =>
           Promise.resolve(
             bridge.identityResolve(
@@ -505,7 +526,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
               // Every read names the band it was read from and how much of that
               // band the sampler saw, so the engine can refuse a strip it never
               // asked for instead of counting positional luck as evidence.
-              decoded.map((d) => ({
+              evidence.map((d) => ({
                 kind: d.kind,
                 text: d.text,
                 confidence: d.confidence,
@@ -591,19 +612,15 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           layout,
           rotation: oriented.rotation,
           reason: answer.reason ?? null,
-          strips: { planned: entry.planned, sampled: entry.sampled, valid: entry.valid, decoded: decoded.length },
-          reads: decoded.map((d) => ({
-            stripId: d.stripId,
-            kind: d.kind,
-            role: d.role,
-            text: d.text,
-            confidence: d.confidence,
-            visible: d.visible,
-          })),
+          strips: { planned: entry.planned, sampled: entry.sampled, valid: entry.valid, decoded: decodedSoFar.length },
+          ...readJournal(decodedSoFar),
+          // Bands the recognizer read as nothing: not evidence, never proof,
+          // and named here so a short tray is explainable from the trace.
+          discarded: discarded.map((d) => ({ stripId: d.stripId, kind: d.kind, role: d.role })),
         });
 
-        const titleReads = decoded.filter((d) => d.kind === 'title');
-        const footerReads = decoded.filter((d) => d.kind !== 'title');
+        const titleReads = decodedSoFar.filter((d) => d.kind === 'title');
+        const footerReads = decodedSoFar.filter((d) => d.kind !== 'title');
         timings.regions.push({
           number: track.number,
           rotation: oriented.rotation,
@@ -635,7 +652,10 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           ...(result.ok ? null : { trayPixels: trayPixels(frame, oriented.quad) }),
         });
       } catch (err) {
-        failure(err instanceof EngineRefusal ? err.message : `rust read failed: ${String(err?.message ?? err)}`);
+        failure(
+          err instanceof EngineRefusal ? err.message : `rust read failed: ${String(err?.message ?? err)}`,
+          decodedSoFar,
+        );
       }
     }
 

@@ -491,3 +491,182 @@ test('the catalog dump refuses a partial index instead of proving half-truths', 
   assert.throws(() => buildCatalogDump({ names: [] }), /missing "printings"/);
   assert.throws(() => buildCatalogDump(null), /missing/);
 });
+
+// --- R3: one pass over the whole scene -------------------------------------
+
+/** The same card three times across the frame, so a pass has work to do. */
+const REGION_AT = (regionId, x) => ({
+  ...REGION,
+  regionId,
+  trackId: regionId,
+  corners: REGION.corners.map((p) => ({ x: p.x + x, y: p.y })),
+});
+
+const TEXTS = ['clear skies', 'clear skies', 'abc', 'abc', '23', '23'];
+
+/** A three-card frame with a bridge that answers per region, not per pass. */
+function sceneOfThree(overrides = {}) {
+  const calls = { plan: [], sample: [], decode: [], resolve: [] };
+  const { bridge: base } = fakeBridge();
+  const bridge = {
+    ...base,
+    visionLocate: () => ({
+      ok: true,
+      value: encodeRegions([REGION_AT(1, 0), REGION_AT(2, 130), REGION_AT(3, 260)]),
+    }),
+    identityPlan: (regions, epoch, frameId) => {
+      calls.plan.push(regions);
+      const requests = regions.map((region) => ({
+        regionId: region.regionId,
+        layout: region.layout,
+        key: {
+          epoch,
+          frameId,
+          regionId: region.regionId,
+          trackId: region.trackId,
+          generation: region.generation,
+          attempt: region.attempt,
+        },
+        requests: ['title', 'title', 'set', 'set', 'collector', 'collector'].map((kind, i) => ({
+          stripId: `${region.regionId}:${kind === 'title' ? 'title' : 'footer'}:${i}`,
+          kind,
+          treatment: kind === 'title' ? 'title' : 'footer',
+          rect: [0.02, 0.76, 0.035, 0.091],
+          outH: 48,
+          quad: region.quad,
+        })),
+      }));
+      return { ok: true, value: { regions: requests } };
+    },
+    visionSample: (requests) => {
+      calls.sample.push(requests.length);
+      return {
+        ok: true,
+        value: {
+          strips: requests.map((r, i) => ({
+            index: i,
+            stripId: r.stripId,
+            treatment: r.treatment,
+            width: 320,
+            height: 48,
+            valid: true,
+            visible: 1,
+          })),
+          count: requests.length,
+        },
+      };
+    },
+    identityDecode: (logits, steps, classes, batchIndex, charset) => {
+      calls.decode.push({ batchIndex, charset });
+      return { ok: true, value: { text: TEXTS[batchIndex % 6] ?? '', confidence: 0.95, steps, keptSteps: steps } };
+    },
+    identityResolve: (key, layout, reads) => {
+      calls.resolve.push({ key, layout, reads });
+      return {
+        ok: true,
+        value: {
+          kind: 'exact',
+          key,
+          proof: true,
+          finish: 'unknown',
+          finishSource: 'unknown',
+          printing: { scryfallId: '11111111-1111-1111-1111-111111111111', set: 'abc', collector: '23', title: 'clear skies' },
+        },
+      };
+    },
+    ...overrides,
+  };
+  const scene = createRustScene({
+    clock: { now: () => 1000 },
+    currentEpoch: () => 0,
+    isCurrent: () => true,
+    rawIndex: { byTitle: { 'clear skies': [0, 1, 2] } },
+    catalog: { printings: 3, names: 2, charset: 9, format: 1 },
+    bridge,
+    env: fakeEnv(),
+  });
+  return { scene, calls, bridge };
+}
+
+test('one pass examines every region the scheduler puts forward', async () => {
+  const { scene, calls } = sceneOfThree();
+  const out = await scene.scan(frameOf(600, 200), true);
+  // All three cards were planned, sampled and proved in one pass: the old
+  // scheduler stopped after the first region and left the others unattempted.
+  assert.equal(calls.plan.length, 3);
+  assert.deepEqual(calls.sample, [6, 6, 6]);
+  assert.equal(calls.resolve.length, 3);
+  assert.equal(out.results.length, 3);
+  assert.deepEqual(out.results.map((r) => r.number).sort(), [1, 2, 3]);
+  // Recognition is one invocation for the pass, not one per card.
+  const engine = out.timings.engine;
+  assert.equal(engine.methods.recJs.calls, 1);
+  assert.equal(engine.methods.recJs.strips, 18);
+  assert.equal(engine.pass.examined, 3);
+  assert.equal(engine.pass.skipped, 0);
+  assert.equal(engine.keys.issued, 3);
+  assert.equal(engine.keys.applied, 3);
+  // Every region is journalled, proved or not.
+  assert.equal(engine.jobs.length, 3);
+  assert.deepEqual(engine.jobs.map((j) => j.number).sort(), [1, 2, 3]);
+  for (const job of engine.jobs) assert.equal(job.outcome, 'exact');
+});
+
+test('a region the engine refuses costs its own row, not the scene', async () => {
+  const { scene } = sceneOfThree({
+    identityResolve: (key) =>
+      key.regionId === 2
+        ? { ok: false, code: 'invalid_input', key: 'evidence: empty' }
+        : {
+            ok: true,
+            value: {
+              kind: 'exact',
+              key,
+              proof: true,
+              finish: 'unknown',
+              finishSource: 'unknown',
+              printing: { scryfallId: 'x', set: 'abc', collector: '23', title: 'clear skies' },
+            },
+          },
+  });
+  const out = await scene.scan(frameOf(600, 200), true);
+  // The two readable cards still reach the tray.
+  assert.equal(out.ok, true, 'a refusal beside a proof is not the scene failing');
+  assert.deepEqual(out.results.map((r) => r.number).sort(), [1, 3]);
+  // And the refusal is named, with the bands it was made of.
+  assert.equal(out.failures.length, 1);
+  assert.equal(out.failures[0].number, 2);
+  const job = out.timings.engine.jobs.find((j) => j.number === 2);
+  assert.equal(job.outcome, 'error');
+  assert.match(job.reason, /rust resolve failed: invalid_input:evidence/);
+  assert.equal(job.reads.length, 6, 'a refusal is journalled with the raw bands');
+});
+
+test('a band that decoded to nothing is dropped from the evidence, not sent', async () => {
+  const { scene, calls } = sceneOfThree({
+    identityDecode: (logits, steps, classes, batchIndex, charset) => ({
+      ok: true,
+      value: {
+        text: batchIndex % 6 === 4 ? '' : TEXTS[batchIndex % 6],
+        confidence: 0.95,
+        steps,
+        keptSteps: steps,
+      },
+    }),
+  });
+  const out = await scene.scan(frameOf(600, 200), true);
+  // The engine is asked about five bands: a blank is not evidence and handing
+  // it over invalidates the whole region.
+  assert.equal(calls.resolve.length, 3);
+  assert.equal(calls.resolve[0].reads.length, 5);
+  assert.equal(calls.resolve[0].reads.some((r) => r.stripId === '1:footer:4'), false, 'the blank band is not evidence');
+  assert.equal(calls.resolve[0].reads.length, 5);
+  const job = out.timings.engine.jobs[0];
+  assert.equal(job.outcome, 'exact');
+  // The drop is named in the trace, so a shorter evidence set is never silent.
+  // The engine calls this band a collector; the control's footer order calls
+  // the same band a set. Both are reported, so a read can be compared band
+  // for band with the baseline even where the two engines disagree.
+  assert.deepEqual(job.discarded, [{ stripId: '1:footer:4', kind: 'collector', role: 'set' }]);
+  assert.equal(job.reads.length, 6, 'the raw read of a blank band is still journalled');
+});

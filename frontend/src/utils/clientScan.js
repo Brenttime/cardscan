@@ -308,7 +308,11 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null, re
       // A trace is kept for every pass that examined something or refused an
       // engine call, so a pass that came up empty is explainable from the
       // evidence; a pass with nothing to read leaves the last real one.
-      const examined = (engineTrace?.keys?.issued ?? 0) > 0 || (engineTrace?.jobs?.length ?? 0) > 0;
+      // A pass that examined nothing (every region resting) is not the pass
+      // worth keeping: it would overwrite the trace of the pass that actually
+      // read the frame, and the evidence of a busy loop would look like an
+      // idle one. The last pass that examined a region is the trace.
+      const examined = (engineTrace?.keys?.issued ?? 0) > 0;
       if (engineTrace && (engineTrace.mode !== 'rust' || examined)) {
         globalThis.__scanEngineTrace = engineTrace;
       }
