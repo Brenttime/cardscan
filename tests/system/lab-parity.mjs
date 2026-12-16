@@ -4,91 +4,61 @@
 // identically, so the Rust port can be swapped in without the scanner noticing.
 //
 // This is a system test: it spawns both servers on loopback, so it needs the
-// snapshot catalog, a Python venv with aiohttp, and a built Rust binary. Run it
+// snapshot catalog, a Python venv with aiohttp and a built Rust binary. Run it
 // on the build host (Brain), not on a laptop:
 //
-//   .venv/bin/node tests/system/lab-parity.mjs      # or: node tests/system/lab-parity.mjs
+//   node tests/system/lab-parity.mjs
 //
-// Environment overrides: PARITY_ROOT, PARITY_PY, PARITY_RUST, PARITY_PY_PORT,
-// PARITY_RS_PORT.
-import { spawn } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
+// Both controls run in their own throwaway workspace, so a run never writes into
+// the checkout and a cold start is genuinely cold.
+//
+// Phases: (1) cold start, (2) restart both controls and re-check, (3) the
+// loopback-only default with `SCANLAB_HOST` unset.
+//
+// Env overrides: PARITY_ROOT, PARITY_PY, PARITY_RUST, PARITY_PY_PORT,
+// PARITY_RS_PORT, PARITY_TMP, PARITY_HOST. Exit codes: 0 every rule passed,
+// 1 a parity rule failed, 2 a controlled server failed to start, 3 setup
+// refused the run, 4 a listener survived teardown (see lab-parity-harness.mjs).
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 
-const ROOT = process.env.PARITY_ROOT ?? ".";
-const PY = process.env.PARITY_PY ?? ".venv/bin/python";
-const RS = process.env.PARITY_RUST ?? "rust/target-c/debug/cardscan-lab";
-const PY_PORT = Number(process.env.PARITY_PY_PORT ?? 5399);
-const RS_PORT = Number(process.env.PARITY_RS_PORT ?? 5398);
+import {
+  EXIT_ASSERTION,
+  EXIT_LEAK,
+  EXIT_OK,
+  EXIT_SETUP,
+  EXIT_STARTUP,
+  LabParitySetupError,
+  assertPortsFree,
+  awaitServer,
+  checkOwnership,
+  childLogText,
+  createReporter,
+  installOwnershipSentinel,
+  jsonEq,
+  labEnv,
+  resolveSettings,
+  shutdownRun,
+  spawnLabProcess,
+  tmpBase,
+  waitForPortRelease,
+} from "./lab-parity-harness.mjs";
+import {
+  httpRequester,
+  makeIsolatedWorkspace,
+  placePythonControl,
+  removeWorkspaces,
+  searchEq,
+} from "./lab-parity-workspaces.mjs";
 
 // A printing confirmed present in snapshot/catalog.db, and one confirmed absent.
 const REAL_ID = "0000419b-0bba-4488-8f7a-6194544ce91e";
 const FAKE_ID = "00000000-0000-0000-0000-000000000000";
 
-function spawnServer(cmd, args, env) {
-  const child = spawn(cmd, args, {
-    cwd: ROOT,
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const log = [];
-  child.stdout.on("data", (d) => log.push(String(d)));
-  child.stderr.on("data", (d) => log.push(String(d)));
-  child.log = log;
-  return child;
-}
-
-async function waitReady(port) {
-  for (let i = 0; i < 120; i += 1) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${port}/lab/api/state`);
-      if (r.status === 200) return true;
-    } catch {
-      /* not up yet */
-    }
-    await sleep(100);
-  }
-  return false;
-}
-
-async function call(port, method, path, body) {
-  const init = { method };
-  if (body !== undefined) {
-    init.headers = { "content-type": "application/json" };
-    init.body = typeof body === "string" ? body : JSON.stringify(body);
-  }
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, init);
-  const text = await res.text();
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-  return { status: res.status, json };
-}
-
-// Structural equality that ignores object key order (serde_json sorts keys,
-// Python preserves insertion order; the contract is structural, not textual).
-function canon(v) {
-  if (Array.isArray(v)) return v.map(canon);
-  if (v && typeof v === "object") {
-    const o = {};
-    for (const k of Object.keys(v).sort()) o[k] = canon(v[k]);
-    return o;
-  }
-  return v;
-}
-const jsonEq = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-
-// Search results carry no ORDER BY, so row order is not part of the contract;
-// compare the multiset of printing ids instead.
-function searchEq(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  const ids = (xs) => xs.map((c) => c?.scryfall_id ?? "").sort();
-  return JSON.stringify(ids(a)) === JSON.stringify(ids(b));
-}
-
-const items251 = Array.from({ length: 251 }, () => ({ scryfallId: FAKE_ID, number: 1 }));
+const settings = resolveSettings(process.env, { pyPort: 5399, rsPort: 5398 });
+const read = httpRequester(settings.host);
+const reporter = createReporter();
 
 // Each case: name, method, path, body (undefined = none), check kind.
 const CASES = [
@@ -103,7 +73,8 @@ const CASES = [
   ["cards missing scryfallId 400", "POST", "/api/cardscan/cards", { results: [{ number: 1 }] }, "status"],
   ["cards results not array 400", "POST", "/api/cardscan/cards", { results: "x" }, "status"],
   ["cards results missing 400", "POST", "/api/cardscan/cards", { other: [] }, "status"],
-  ["cards over 250 400", "POST", "/api/cardscan/cards", { results: items251 }, "status"],
+  ["cards over 250 400", "POST", "/api/cardscan/cards",
+    { results: Array.from({ length: 251 }, () => ({ scryfallId: FAKE_ID, number: 1 })) }, "status"],
   ["cards non-dict body 400", "POST", "/api/cardscan/cards", [1, 2], "status"],
   ["cards malformed json 500", "POST", "/api/cardscan/cards", "not json", "status"],
   ["choices valid single", "POST", "/api/cardscan/choices", { ids: [REAL_ID] }, "json"],
@@ -116,86 +87,211 @@ const CASES = [
   ["telemetry malformed json 400", "POST", "/api/cardscan/telemetry", "not json", "status"],
 ];
 
-async function startBoth() {
-  const py = spawnServer(PY, ["server.py"], { SCANLAB_HOST: "127.0.0.1", SCANLAB_PORT: String(PY_PORT) });
-  const rs = spawnServer(RS, [], {
-    SCANLAB_ROOT: ROOT,
-    SCANLAB_HOST: "127.0.0.1",
-    SCANLAB_PORT: String(RS_PORT),
-  });
-  const [pyUp, rsUp] = await Promise.all([waitReady(PY_PORT), waitReady(RS_PORT)]);
-  if (!pyUp || !rsUp) {
-    console.error(`server startup failed (py=${pyUp} rs=${rsUp})`);
-    console.error("--- python ---\n" + (py.log ?? []).join("").slice(-800));
-    console.error("--- rust ---\n" + (rs.log ?? []).join("").slice(-800));
-    process.exit(2);
-  }
-  return { py, rs };
+// ------------------------------------------------------------- run state
+
+/** Workspaces and children this run owns; teardown in `finally` owns them too. */
+const run = { pyDir: "", rsDir: "", pyScript: "", dirs: [], children: [] };
+
+function probeState(port) {
+  return read(port, "/lab/api/state").then((r) => ({ status: r.status }));
 }
 
-async function runCases() {
-  let pass = 0;
-  let fail = 0;
-  const failures = [];
-  for (const [name, method, path, body, check] of CASES) {
-    const a = await call(PY_PORT, method, path, body);
-    const b = await call(RS_PORT, method, path, body);
+/**
+ * Start both controls in their isolated workspaces.
+ *
+ * @param {object} opts `host`: set SCANLAB_HOST explicitly; `defaultHost`: leave it unset
+ * @returns {Promise<{ready: boolean, detail?: string}>}
+ */
+async function startPair({ defaultHost = false } = {}) {
+  const pythonEnv = { SCANLAB_PORT: String(settings.pyPort) };
+  const rustEnv = { SCANLAB_ROOT: run.rsDir, SCANLAB_PORT: String(settings.rsPort) };
+  if (!defaultHost) {
+    pythonEnv.SCANLAB_HOST = settings.host;
+    rustEnv.SCANLAB_HOST = settings.host;
+  }
+  const py = spawnLabProcess({
+    cmd: settings.python,
+    args: [run.pyScript],
+    cwd: run.pyDir,
+    port: settings.pyPort,
+    env: labEnv(pythonEnv),
+    label: "python",
+  });
+  const rs = spawnLabProcess({
+    cmd: settings.rust,
+    args: [],
+    cwd: run.rsDir,
+    port: settings.rsPort,
+    env: labEnv(rustEnv),
+    label: "rust",
+  });
+  run.children.push(py, rs);
+  const [pyUp, rsUp] = await Promise.all([
+    awaitServer(py, { probe: probeState }),
+    awaitServer(rs, { probe: probeState }),
+  ]);
+  if (pyUp.ok && rsUp.ok) return { ready: true };
+  console.error(`startup failed: python=${pyUp.detail ?? "ok"} rust=${rsUp.detail ?? "ok"}`);
+  console.error("--- python ---\n" + childLogText(py));
+  console.error("--- rust ---\n" + childLogText(rs));
+  return { ready: false };
+}
+
+async function stopPair() {
+  const stopped = await shutdownRun(run.children.splice(0, run.children.length), { host: settings.host });
+  const stillBound = await waitForPortRelease([settings.pyPort, settings.rsPort], settings.host);
+  return { stopped, stillBound };
+}
+
+async function runCases(phase) {
+  for (const [name, method, urlPath, body, check] of CASES) {
+    const init = body === undefined ? { method } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    };
+    const a = await read(settings.pyPort, urlPath, init);
+    const b = await read(settings.rsPort, urlPath, init);
     let ok = a.status === b.status;
-    let detail = "";
+    let detail = `py=${a.status} rs=${b.status}`;
     if (ok && check === "json") {
       ok = jsonEq(a.json, b.json);
-      if (!ok) detail = `py=${JSON.stringify(a.json).slice(0, 160)} rs=${JSON.stringify(b.json).slice(0, 160)}`;
+      if (!ok) detail += ` py=${JSON.stringify(a.json).slice(0, 160)} rs=${JSON.stringify(b.json).slice(0, 160)}`;
     } else if (ok && check === "search") {
       ok = searchEq(a.json, b.json);
-      if (!ok) detail = `py.len=${a.json?.length} rs.len=${b.json?.length}`;
+      if (!ok) detail += ` py.len=${a.json?.length} rs.len=${b.json?.length}`;
     }
-    if (ok) {
-      pass += 1;
-      console.log(`PASS  ${name}  [${a.status}]`);
-    } else {
-      fail += 1;
-      failures.push(name);
-      console.log(`FAIL  ${name}  py=${a.status} rs=${b.status} ${detail}`);
+    reporter.record(ok, `${phase}: ${name}`, detail);
+  }
+}
+
+/** The address a non-loopback client would use, or null on a loopback-only host. */
+function nonLoopbackAddress() {
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === "IPv4" && !entry.internal) return entry.address;
     }
   }
-  return { pass, fail, failures };
+  return null;
 }
 
-let srv;
-let pass = 0;
-let fail = 0;
-const failures = [];
+function connectsTo(address, port, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: address, port });
+    const finish = (result) => {
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+/** Both controls must stay loopback-only when SCANLAB_HOST is not set. */
+async function checkLoopbackDefault() {
+  const address = nonLoopbackAddress();
+  if (!address) {
+    reporter.skip("loopback default binds loopback only", "no non-loopback IPv4 on this host");
+    return;
+  }
+  const [pyLocal, rsLocal] = await Promise.all([
+    connectsTo(settings.host, settings.pyPort),
+    connectsTo(settings.host, settings.rsPort),
+  ]);
+  const [pyRemote, rsRemote] = await Promise.all([
+    connectsTo(address, settings.pyPort),
+    connectsTo(address, settings.rsPort),
+  ]);
+  reporter.record(pyLocal && rsLocal, "loopback default: both controls answer on 127.0.0.1",
+    `python=${pyLocal} rust=${rsLocal}`);
+  // A default that drifted to 0.0.0.0 would accept the second pair of connects.
+  reporter.record(!pyRemote && !rsRemote, "loopback default: SCANLAB_HOST unset binds loopback only",
+    `${address} python=${pyRemote} rust=${rsRemote} (both must be false)`);
+  const a = await read(settings.pyPort, "/lab/api/state");
+  const b = await read(settings.rsPort, "/lab/api/state");
+  reporter.record(jsonEq(a.json, b.json), "loopback default: state parity",
+    `py=${JSON.stringify(a.json).slice(0, 120)} rs=${JSON.stringify(b.json).slice(0, 120)}`);
+}
+
+// ------------------------------------------------------------------- main
+
+let exitCode = EXIT_OK;
 
 try {
-  // Phase 1: cold start.
-  srv = await startBoth();
-  console.log("== phase 1: cold start ==");
-  let r = await runCases();
-  pass += r.pass;
-  fail += r.fail;
-  failures.push(...r.failures);
+  await assertPortsFree([settings.pyPort, settings.rsPort], settings.host);
 
-  // Phase 2: restart both services and confirm identical behaviour, i.e. a
-  // restart introduces no divergence between the Python and Rust services.
-  srv.py.kill("SIGTERM");
-  srv.rs.kill("SIGTERM");
-  await sleep(400);
-  srv = await startBoth();
-  console.log("== phase 2: after restart ==");
-  r = await runCases();
-  pass += r.pass;
-  fail += r.fail;
-  failures.push(...r.failures.map((n) => `${n} (post-restart)`));
+  const pyWorkspace = makeIsolatedWorkspace("py", { root: settings.root, tmp: tmpBase(), nonce: settings.nonce });
+  const rsWorkspace = makeIsolatedWorkspace("rs", { root: settings.root, tmp: tmpBase(), nonce: settings.nonce });
+  run.pyDir = pyWorkspace.dir;
+  run.rsDir = rsWorkspace.dir;
+  run.pyScript = placePythonControl(run.pyDir, { root: settings.root });
+  run.dirs = [run.pyDir, run.rsDir];
+  reporter.info(`checkout ${settings.root}`);
+  reporter.info(`python workspace ${run.pyDir} (copy: ${JSON.stringify(pyWorkspace.mode)})`);
+  reporter.info(`rust workspace ${run.rsDir} (copy: ${JSON.stringify(rsWorkspace.mode)})`);
+  reporter.info(`run nonce ${settings.nonce}`);
+
+  reporter.section("phase 1: cold start");
+  if ((await startPair()).ready) {
+    const sentinelPy = installOwnershipSentinel(run.pyDir, settings.nonce);
+    const sentinelRs = installOwnershipSentinel(run.rsDir, settings.nonce);
+    const [ownPy, ownRs] = await Promise.all([
+      checkOwnership(read, settings.pyPort, sentinelPy),
+      checkOwnership(read, settings.rsPort, sentinelRs),
+    ]);
+    reporter.record(ownPy.ok, "python control is the server this run started", ownPy.detail);
+    reporter.record(ownRs.ok, "rust control is the server this run started", ownRs.detail);
+    await runCases("cold");
+
+    if (exitCode === EXIT_OK) {
+      reporter.section("phase 2: after restart");
+      const { stopped, stillBound } = await stopPair();
+      reporter.record(stillBound.length === 0 && stopped.unreaped.length === 0,
+        "restart: both controls stopped and released their ports",
+        `still bound=${stillBound.join(",")} unreaped=${stopped.unreaped.join(",")}`);
+      await new Promise((r) => setTimeout(r, 200));
+      if ((await startPair()).ready) {
+        await runCases("post-restart");
+
+        if (exitCode === EXIT_OK) {
+          reporter.section("phase 3: loopback default (SCANLAB_HOST unset)");
+          await stopPair();
+          await waitForPortRelease([settings.pyPort, settings.rsPort], settings.host);
+          if ((await startPair({ defaultHost: true })).ready) {
+            await checkLoopbackDefault();
+          } else {
+            exitCode = EXIT_STARTUP;
+          }
+        }
+      } else {
+        exitCode = EXIT_STARTUP;
+      }
+    }
+  } else {
+    exitCode = EXIT_STARTUP;
+  }
 } catch (err) {
-  console.error("parity harness error:", err);
-  fail += 1;
+  if (err instanceof LabParitySetupError) {
+    console.error(`parity setup refused: ${err.message}`);
+    exitCode = EXIT_SETUP;
+  } else {
+    reporter.record(false, "parity harness ran to completion", String(err?.stack ?? err));
+    exitCode = EXIT_ASSERTION;
+  }
 } finally {
-  srv?.py?.kill("SIGTERM");
-  srv?.rs?.kill("SIGTERM");
+  const { leakedPorts, unreaped } = await shutdownRun(run.children.splice(0, run.children.length), {
+    host: settings.host,
+  });
+  removeWorkspaces(run.dirs);
+  reporter.record(leakedPorts.length === 0 && unreaped.length === 0,
+    "teardown: every child reaped and every listener released",
+    `leaked=${leakedPorts.join(",")} unreaped=${unreaped.join(",")}`);
+  console.log(`\n${reporter.summary()}`);
+  if (reporter.failures.length) console.log("failing cases: " + reporter.failures.join(", "));
+  if (leakedPorts.length) console.log(`LEAKED LISTENERS: ${leakedPorts.join(", ")}`);
+  if (leakedPorts.length) exitCode = EXIT_LEAK;
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-if (fail > 0) {
-  console.log("failing cases: " + failures.join(", "));
-  process.exit(1);
-}
+process.exit(exitCode === EXIT_OK && reporter.failed === 0 ? EXIT_OK : exitCode);
