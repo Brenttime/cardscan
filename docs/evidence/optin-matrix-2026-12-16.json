@@ -1,0 +1,162 @@
+{
+  "origin": "http://127.0.0.1:5300",
+  "fixture": "/home/brenttime/scrybox-ci/lean10/dec15.jpg",
+  "cells": {
+    "baseline": {
+      "switches": {},
+      "trace": null,
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "rust": {
+      "switches": {
+        "scan.engine.vision": "rust",
+        "scan.engine.identity": "rust"
+      },
+      "trace": {
+        "mode": "rust",
+        "buildId": "cardscan-bridge-0.1.0",
+        "abi": {
+          "contractVersion": 1,
+          "role": "bridge",
+          "engines": {
+            "vision": true,
+            "identity": true
+          },
+          "capabilities": [
+            "scalar",
+            "cpu"
+          ]
+        },
+        "epoch": 1,
+        "frameId": 499,
+        "methods": {
+          "locate": {
+            "count": 1,
+            "ms": 21.36
+          },
+          "plan": {
+            "count": 1,
+            "ms": 0.13
+          },
+          "sample": {
+            "count": 1,
+            "ms": 4.15
+          },
+          "decode": {
+            "count": 2,
+            "ms": 0.06999999999999999
+          },
+          "resolve": {
+            "count": 1,
+            "ms": 0.03
+          },
+          "recJs": {
+            "calls": 1,
+            "strips": 2,
+            "ms": 100.89
+          }
+        },
+        "catalog": {
+          "charset": 18710,
+          "format": 1,
+          "names": 37452,
+          "printings": 104527
+        },
+        "keys": {
+          "issued": 1,
+          "applied": 1,
+          "stale": 0,
+          "mismatch": 0
+        },
+        "decisions": [
+          {
+            "number": 3,
+            "regionId": 2,
+            "trackId": 3,
+            "generation": 0,
+            "attempt": 33,
+            "layout": "stack",
+            "rotation": 0,
+            "kind": "miss",
+            "reason": "layout carries no provable footer"
+          }
+        ],
+        "copies": {
+          "frameIn": 14745600,
+          "stripsOut": 0,
+          "rgbOut": 110304
+        }
+      },
+      "tray": "Scanned · 0\nScanned cards land here with their value.",
+      "rows": []
+    },
+    "mixed-v": {
+      "switches": {
+        "scan.engine.vision": "rust"
+      },
+      "trace": {
+        "mode": "js",
+        "requested": {
+          "vision": "rust",
+          "identity": "js",
+          "provider": "cpu"
+        },
+        "fallbacks": [
+          {
+            "role": "vision+identity",
+            "requested": "rust scene",
+            "served": "js",
+            "reason": "the v1 Rust scene serves a read only when both roles are selected; mixed-role runs keep the JS baseline"
+          }
+        ]
+      },
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "mixed-i": {
+      "switches": {
+        "scan.engine.identity": "rust"
+      },
+      "trace": {
+        "mode": "js",
+        "requested": {
+          "vision": "js",
+          "identity": "rust",
+          "provider": "cpu"
+        },
+        "fallbacks": [
+          {
+            "role": "vision+identity",
+            "requested": "rust scene",
+            "served": "js",
+            "reason": "the v1 Rust scene serves a read only when both roles are selected; mixed-role runs keep the JS baseline"
+          }
+        ]
+      },
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "rollback": {
+      "trace": null,
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    }
+  }
+}
