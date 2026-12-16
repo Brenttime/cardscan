@@ -204,7 +204,11 @@ fn sample_one(frame: &FrameView<'_>, req: &SampleRequest) -> Result<Strip, Sampl
     let mut rgb = vec![0u8; (out_w as usize) * (out_h as usize) * 3];
     let mut in_bounds = vec![0u8; (out_w as usize) * (out_h as usize)];
     // Supersampling factor: how much finer the frame is than the output.
-    let density = scale_at(&homography, f64::midpoint(cx0, cx1), f64::midpoint(cy0, cy1)) * sx.max(sy);
+    let density = scale_at(
+        &homography,
+        f64::midpoint(cx0, cx1),
+        f64::midpoint(cy0, cy1),
+    ) * sx.max(sy);
     let ss = (density.round() as i32).clamp(1, 4);
     let ss = usize::try_from(ss).unwrap_or(1);
     let mut all_inside = true;

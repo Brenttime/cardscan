@@ -504,12 +504,9 @@ impl RegionDetector {
     /// detector's 8-pixel floor.
     pub fn detect(&mut self, frame: &FrameView<'_>) -> Result<Regions, DetectError> {
         let level = reduce(frame);
-        let unchanged = self
-            .previous
-            .as_ref()
-            .is_some_and(|p| {
-                p.step == level.step && p.w == level.w && p.h == level.h && p.pixels == level.pixels
-            });
+        let unchanged = self.previous.as_ref().is_some_and(|p| {
+            p.step == level.step && p.w == level.w && p.h == level.h && p.pixels == level.pixels
+        });
         if unchanged {
             if let Some(cached) = &self.cached {
                 return Ok(cached.clone());

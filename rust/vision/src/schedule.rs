@@ -174,7 +174,9 @@ impl Scheduler {
     pub fn record(&mut self, track_id: u64, resolved: bool, now_ms: u64) {
         // Recording a result for an unknown track registers it, so a resolved
         // place is remembered even if it was never explicitly planned first.
-        let si = if let Some(si) = self.state_index(track_id) { si } else {
+        let si = if let Some(si) = self.state_index(track_id) {
+            si
+        } else {
             self.states.push(TrackState::default());
             self.states.len() - 1
         };
