@@ -112,6 +112,16 @@ The list now names every decision shape the contract has, and the suite is
 stricter than before: a decision may only claim `proof` when it is `exact`, and
 a picker must name candidates and carry no printing.
 
+## Coverage the gate does not have
+
+`tests/system/parity.browser.cjs` scores the auto loop (the shutter, then the
+tray once it goes quiet) for the control and the candidate. No suite scores a
+still / single-press capture against the control, which is the other half of
+`requireStill` in `clientScan.js:249,303` — a Single-mode cell would need a
+capture-mode toggle in the lab and would roughly double the suite's runtime
+(two cells per frame, 40-90 s each). That cell is not written here rather than
+written unverified.
+
 ## Not done, and why
 
 - No edit to `rust/identity`, `rust/vision`, the Axum host or any other lane's
