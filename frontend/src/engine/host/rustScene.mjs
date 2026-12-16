@@ -191,7 +191,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           {
             epoch,
             frameId,
-            capturedMs: clock.now(),
+            // The wasm boundary requires exact whole numbers for the frame
+            // key; performance.now() is fractional, so round to whole ms.
+            capturedMs: Math.round(clock.now()),
             width,
             height,
             strideBytes: width * 4,
@@ -290,7 +292,17 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         }
         for (let i = 0; i < recStrips.length; i++) {
           const d = await timed('decode', () =>
-            Promise.resolve(bridge.identityDecode(out.data, out.dims[1], out.dims[2], i)),
+            Promise.resolve(
+              bridge.identityDecode(
+                out.data,
+                out.dims[1],
+                out.dims[2],
+                i,
+                // The lab recognizer's compacted winning-class alphabet for
+                // THIS run, snapshotted before the next run mutates it.
+                env.chars ? Array.from(env.chars) : null,
+              ),
+            ),
           );
           if (!d.ok) return fail('decode', d);
           decoded.push({ ...d.value, stripId: recStrips[i].stripId, kind: recStrips[i].kind });

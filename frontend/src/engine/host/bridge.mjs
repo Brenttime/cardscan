@@ -232,9 +232,22 @@ export function createBridge(native) {
     /** Build the sampling plan for one examined region set. */
     identityPlan: (regions, epoch, frameId) =>
       parseEnvelope(native.identity_plan(JSON.stringify(regions), epoch, frameId)),
-    /** CTC-decode one recognition batch row. */
-    identityDecode: (logits, steps, classes, batchIndex) =>
-      parseEnvelope(native.identity_decode(logits, steps, classes, batchIndex)),
+    /**
+     * CTC-decode one recognition batch row. `charset` optionally overrides
+     * the loaded dictionary with the exact alphabet the model emitted for
+     * this batch (the lab recognizer compacts per batch); null uses the
+     * dictionary loaded with `identityLoad`.
+     */
+    identityDecode: (logits, steps, classes, batchIndex, charset) =>
+      parseEnvelope(
+        native.identity_decode(
+          logits,
+          steps,
+          classes,
+          batchIndex,
+          charset ? JSON.stringify(charset) : null,
+        ),
+      ),
     /** Prove one region's reads; the decision echoes the key, never a finish. */
     identityResolve: (key, layout, reads) =>
       parseEnvelope(native.identity_resolve(JSON.stringify(key), layout, JSON.stringify(reads))),

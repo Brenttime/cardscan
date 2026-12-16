@@ -87,7 +87,7 @@ export function encodeRegions(regions) {
     pushU64(r.trackId);
     pushU64(r.generation);
     for (const pt of r.corners) { pushF32(pt.x); pushF32(pt.y); }
-    pushU8(Math.round(r.rotationCW / 90));
+    pushU32(r.rotationCW); // lane-A codec writes rotation as u32 degrees
     pushStr(r.layout);
     pushF32(r.quality);
     pushI32(r.priority);
@@ -164,7 +164,9 @@ export function decodeRegions(bytes) {
     const generation = Number(dv.getBigUint64(o, true)); o += 8;
     const corners = [];
     for (let c = 0; c < 4; c += 1) { const x = dv.getFloat32(o, true); o += 4; const y = dv.getFloat32(o, true); o += 4; corners.push({ x, y }); }
-    const rotationCW = dv.getUint8(o) * 90; o += 1;
+    // The lane-A codec (rust/vision/src/codec.rs) writes rotation as u32
+    // degrees; the JS decoder must read the same wire format.
+    const rotationCW = dv.getUint32(o, true); o += 4;
     const layoutLen = dv.getUint32(o, true); o += 4;
     const layout = dec.decode(bytes.subarray(o, o + layoutLen)); o += layoutLen;
     const quality = dv.getFloat32(o, true); o += 4;

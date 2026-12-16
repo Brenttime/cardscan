@@ -221,7 +221,13 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
 /// selects this strip's row.
 #[wasm_bindgen]
 #[must_use]
-pub fn identity_decode(logits: &[f32], steps: u32, classes: u32, batch_index: u32) -> String {
+pub fn identity_decode(
+    logits: &[f32],
+    steps: u32,
+    classes: u32,
+    batch_index: u32,
+    charset_json: Option<String>,
+) -> String {
     let outcome = (|| -> Result<serde_json::Value, EngineError> {
         let steps = usize::try_from(steps)
             .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "steps"))?;
@@ -229,9 +235,20 @@ pub fn identity_decode(logits: &[f32], steps: u32, classes: u32, batch_index: u3
             .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "classes"))?;
         let batch_index = usize::try_from(batch_index)
             .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "batchIndex"))?;
+        // The lab recognizer hands back a per-batch compacted winning-class
+        // alphabet; the host passes it here so the decoder validates against
+        // exactly the alphabet the model emitted. Null falls back to the
+        // dictionary loaded with `identity_load`.
+        let charset: Option<Vec<String>> = match charset_json.as_deref() {
+            Some(json) => Some(
+                serde_json::from_str(json)
+                    .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("charset: {err}")))?,
+            ),
+            None => None,
+        };
         ENGINE.with(|engine| {
             let engine = borrow_engine(&engine)?;
-            engine.decode(logits, steps, classes, batch_index)
+            engine.decode(logits, steps, classes, batch_index, charset.as_deref())
         })
     })();
     boundary_json(&outcome)

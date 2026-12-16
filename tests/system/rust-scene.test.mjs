@@ -102,8 +102,8 @@ function fakeBridge(overrides = {}) {
     },
     stripRgb: () => new Uint8Array(320 * 48 * 3).fill(120),
     releaseStrips: () => ({ ok: true, value: null }),
-    identityDecode: (logits, steps, classes, batchIndex) => {
-      calls.decode.push({ steps, classes, batchIndex });
+    identityDecode: (logits, steps, classes, batchIndex, charset) => {
+      calls.decode.push({ steps, classes, batchIndex, charset });
       const texts = ['clear skies', 'clear skies', 'abc', 'abc', '23', '23'];
       return { ok: true, value: { text: texts[batchIndex] ?? '', confidence: 0.95, steps, keptSteps: steps } };
     },
@@ -129,6 +129,7 @@ function fakeBridge(overrides = {}) {
 function fakeEnv() {
   return {
     ort: { Tensor: class { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } } },
+    chars: ['', 'a', 'b', ' '],
     rec: {
       inputNames: ['image'],
       outputNames: ['logits'],
@@ -192,6 +193,9 @@ test('the exact path runs every Rust method and proves the printing', async () =
   assert.equal(calls.resolve[0].reads.length, 6);
   assert.equal(calls.resolve[0].reads[0].kind, 'title');
   assert.equal(calls.resolve[0].reads[0].text, 'clear skies');
+  // Every decode carried the compacted alphabet snapshot.
+  assert.equal(calls.decode.length, 6);
+  assert.deepEqual(calls.decode[0].charset, ['', 'a', 'b', ' ']);
   // Timings keep the raw reads, like the baseline scene.
   assert.equal(out.timings.regions.length, 1);
   assert.deepEqual(out.timings.regions[0].titles[0], ['clear skies', 0.95, 1]);

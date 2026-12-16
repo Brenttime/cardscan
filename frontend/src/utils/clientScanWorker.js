@@ -96,6 +96,11 @@ async function load() {
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   const dictText = new TextDecoder().decode(dictBytes);
   const dict = buildCharset(dictText);
+  // Rust catalog inputs are captured BEFORE releaseBytes detaches the asset
+  // buffers below: the engine dump is built from the same parsed index the JS
+  // baseline consumes, so the two can never drift apart.
+  const rustWanted = import.meta.env.SCAN_LAB && (FLAGS.vision === 'rust' || FLAGS.identity === 'rust');
+  const rawIndexForRust = rustWanted ? JSON.parse(await gunzip(indexGz)) : null;
   const [{ rec, chars }, detector, catalog] = await Promise.all([
     import.meta.env.SCAN_LAB
       ? import('../scanlab/recognizer.mjs').then(m => m.createRecognizer(ort, recBytes, opts, dict))
@@ -137,8 +142,8 @@ async function load() {
   // read trace says why (plan §3: a fallback is never counted as the
   // requested engine).
   let rust = null;
-  if (import.meta.env.SCAN_LAB && (FLAGS.vision === 'rust' || FLAGS.identity === 'rust')) {
-    rust = await initRust({ regionEnv, dictText, indexGz });
+  if (rustWanted) {
+    rust = await initRust({ regionEnv, dictText, rawIndex: rawIndexForRust });
     info.engine = rust.scene
       ? { mode: 'rust', buildId: rust.abi.build_id, catalog: rust.catalog }
       : { mode: 'js-fallback', fallback: rust.fallback };
@@ -149,7 +154,7 @@ async function load() {
 // Load the bridge glue and wire the Rust scene, or report WHY the Rust
 // request fell back. Never throws: every failure mode becomes a recorded
 // fallback the read trace carries.
-async function initRust({ regionEnv, dictText, indexGz }) {
+async function initRust({ regionEnv, dictText, rawIndex }) {
   const url = `${ORIGIN}/engine/cardscan_bridge.js`;
   let mod;
   try {
@@ -181,7 +186,7 @@ async function initRust({ regionEnv, dictText, indexGz }) {
         }];
     return { fallback: { requested: { vision: FLAGS.vision, identity: FLAGS.identity, provider: FLAGS.provider }, fallbacks } };
   }
-  const rawIndex = JSON.parse(await gunzip(indexGz));
+  if (!rawIndex) return { fallback: { code: 'internal', detail: 'rust engine requested but the index was not captured' } };
   const loaded = bridge.identityLoad(buildCatalogDump(rawIndex), dictText);
   if (!loaded.ok) {
     return { fallback: { code: loaded.code, key: loaded.key ?? null, detail: 'catalog dump rejected by the engine' } };
@@ -267,7 +272,7 @@ self.onmessage = async (e) => {
         return;
       }
       self.postMessage({ id, out });
-    } catch (err) { self.postMessage({ id, error: String(err) }); }
+    } catch (err) { self.postMessage({ id, error: String(err?.stack || err) }); }
     return;
   }
   // Phase 1: corners from the 384px copy. When there is no card this is the

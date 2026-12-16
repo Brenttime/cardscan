@@ -290,10 +290,12 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null, re
   lap('draw_ms');
   let sceneFallback;
   if (import.meta.env?.SCAN_LAB && regional) {
-    // Evidence hook (lab only): the engine trace of the last scene read —
-    // which Rust methods actually ran, the decisions they produced, and any
-    // recorded fallback. Null on the default control path.
-    globalThis.__scanEngineTrace = null;
+    // Evidence hook (lab only): the engine trace of the last scene read that
+    // produced evidence — which Rust methods actually ran, the decisions they
+    // produced, and any recorded fallback. A rust trace with issued keys is
+    // the latest real read; job-less or errored reads never erase it, and a
+    // recorded fallback always replaces (the reason is the evidence there).
+    // The property stays absent on the default control path.
     // One transfer, one set of proposals. Keep the frozen canvas for the
     // usual single-card probe on a miss or a lone unproven region.
     const frame = camera?.crop?.(0, 0, rw, rh) ?? pixels(capture, rw, rh);
@@ -301,7 +303,12 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null, re
     const answer = await call({ type: 'scene', frame, width: rw, height: rh, auto: requireStill }, [frame],
       requireStill ? READ_TIMEOUT_MS : 4 * READ_TIMEOUT_MS);
     lap('worker_read_ms');
-    if (import.meta.env?.SCAN_LAB && answer.out?.timings?.engine) globalThis.__scanEngineTrace = answer.out.timings.engine;
+    if (import.meta.env?.SCAN_LAB) {
+      const engineTrace = answer.out?.timings?.engine;
+      if (engineTrace && (engineTrace.mode !== 'rust' || (engineTrace.keys?.issued ?? 0) > 0)) {
+        globalThis.__scanEngineTrace = engineTrace;
+      }
+    }
     if (answer.error) return { error: answer.error, span };
     if (answer.out && !answer.out.probeSingle) return { ...answer.out, span };
     sceneFallback = answer.out;

@@ -37,7 +37,11 @@ partial bundle is `unsupported`, never a silent downgrade.
   orientation/layout (JS) → identity `plan` → vision `sample` → strip RGB →
   the validated JS ONNX recognizer → identity `decode` → identity `resolve`.
 - The recognizer stays the JS ONNX path by design: B owns decoding/proof,
-  A owns geometry/sampling, C owns the wiring.
+  A owns geometry/sampling, C owns the wiring. The lab recognizer patches
+  the ONNX graph with a TopK node and compacts the output to the batch's
+  winning-class alphabet, so the host passes that exact alphabet to
+  `identity_decode` per call; the engine validates the charset against the
+  model output and never decodes against a stale dictionary.
 - Every engine answer must echo the outstanding key (epoch, frame, region,
   track, generation, attempt); a mismatch is an error, a dead epoch reports
   staleness. A lifecycle reset advances the epoch before cancelling.
@@ -59,7 +63,21 @@ kinds, and the key ledger (issued/applied/stale/mismatch).
 
 `tests/system/rust-scene.test.mjs` pins the host-side orchestration with a
 scripted bridge: key echo required, staleness reported, invalid strips
-skipped and reported, engine failures surfaced honestly.
+skipped and reported, engine failures surfaced honestly, and the compacted
+alphabet snapshot carried on every decode.
+
+Result of the matrix run on Brain (served build, rustc 1.99.1, second build
+slot): all six subtests pass. The rust cell ran the real chain on
+`dec15.jpg` — trace shows `locate` → `plan` → `sample` → `decode` (6 strips
+for the paper region) → `resolve`, with `recJs` carrying the JS ONNX
+inference, and `keys.issued == keys.applied`, `stale == 0`, `mismatch == 0`.
+The decisions were honest `miss`es with B's own reasons: the paper region's
+title read "was only named by a confusion fold" (folded OCR cannot prove),
+and the inset/stack regions "carry no provable footer" (only light paper
+proves). No false positives: nothing was accepted that B did not prove, and
+the tray stayed empty for the rust cell while the baseline cell served its
+normal JS rows. Rollback (switches cleared, reload) returns the untouched
+JS baseline with no engine trace.
 
 ## Known gaps (honest list)
 
@@ -74,3 +92,7 @@ skipped and reported, engine failures surfaced honestly.
   when the snapshot is present.
 - Scalar-first: no SIMD feature flags are wired through the bridge yet
   (lane A owns the SIMD decision; the bridge calls the scalar entry points).
+- On photographed cards whose title OCR is only recoverable through a
+  confusion fold, the v1 Rust scene reports an honest `miss` where the JS
+  baseline picker accepts via its set-code + collector-number path. This is
+  B's proof semantics, not a wiring gap: a folded name is never proof.

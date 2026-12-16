@@ -108,10 +108,13 @@ pub struct PlanRegion {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SampleReqJson {
-    /// Stable strip id echoed back.
-    strip_id: u32,
+    /// Stable strip id exactly as `plan` emitted it (the band id string);
+    /// echoed back unchanged so the host can correlate strips.
+    strip_id: String,
     /// Full outstanding-request key.
     key: KeyJson,
+    /// Strip role (`title`, `set` or `collector`) as planned; carried through
+    /// so the host can correlate reads without a second lookup.
     /// The region's source quad in frame pixels.
     quad: [Corner; 4],
     /// Normalized upright rectangle `[x0, x1, y0, y1]`.
@@ -120,6 +123,8 @@ pub struct SampleReqJson {
     treatment: String,
     /// Output height in pixels.
     out_h: u32,
+    /// Strip role as planned.
+    kind: String,
 }
 
 /// One decoded read handed to `resolve`.
@@ -297,6 +302,7 @@ impl Engine {
                 .map(|strip| {
                     json!({
                         "stripId": strip.id,
+                        "key": key,
                         "kind": strip_kind_name(strip.kind),
                         "treatment": if strip.kind == StripKind::Title { "title" } else { "footer" },
                         "rect": [strip.band.left, strip.band.right, strip.band.top, strip.band.bottom],
@@ -333,9 +339,12 @@ impl Engine {
             .map_err(|_| EngineError::with_key(OutcomeCode::Internal, "stored-frame"))?;
         let reqs: Vec<SampleRequest> = requests
             .iter()
-            .map(|request| {
+            .enumerate()
+            .map(|(position, request)| {
                 Ok(SampleRequest {
-                    strip_id: request.strip_id,
+                    // Vision strips are addressed positionally; the planned
+                    // band id rides along in the output metadata.
+                    strip_id: u32::try_from(position).unwrap_or(u32::MAX),
                     key: RegionKey {
                         epoch: request.key.epoch,
                         frame_id: request.key.frame_id,
@@ -374,7 +383,8 @@ impl Engine {
             .map(|(index, strip)| {
                 json!({
                     "index": index,
-                    "stripId": strip.strip_id,
+                    "stripId": requests[index].strip_id,
+                    "kind": requests[index].kind,
                     "treatment": strip.treatment.as_str(),
                     "width": strip.width,
                     "height": strip.height,
@@ -408,10 +418,16 @@ impl Engine {
         steps: usize,
         classes: usize,
         batch_index: usize,
+        charset_override: Option<&[String]>,
     ) -> Result<Value, EngineError> {
-        let charset = self
-            .charset
-            .as_ref()
+        // The lab recognizer patches the ONNX graph with a TopK node and
+        // hands back a per-batch *compacted* winning-class alphabet; the
+        // host then overrides the loaded dictionary with exactly that
+        // alphabet. Without an override the loaded dictionary is the
+        // charset, as the unpatched model's output requires.
+        let charset = charset_override
+            .filter(|alphabet| !alphabet.is_empty())
+            .or(self.charset.as_deref())
             .ok_or_else(|| EngineError::with_key(OutcomeCode::Unsupported, "charset"))?;
         let line: DecodedLine = decode::ctc_decode(logits, steps, classes, charset, batch_index)
             .map_err(|err| {
@@ -666,9 +682,10 @@ mod tests {
         let engine = Engine::new();
         let logits = vec![0.0f32; 4 * 3];
         let err = engine
-            .decode(&logits, 2, 3, 0)
+            .decode(&logits, 2, 3, 0, None)
             .expect_err("no charset");
         assert_eq!(err.code, OutcomeCode::Unsupported);
+
         let err = engine
             .resolve(
                 &KeyJson { epoch: 1, frame_id: 1, region_id: 1, track_id: 1, generation: 0, attempt: 1 },
@@ -677,6 +694,22 @@ mod tests {
             )
             .expect_err("no catalog");
         assert_eq!(err.code, OutcomeCode::Unsupported);
+    }
+
+    #[test]
+    fn decode_uses_the_loaded_charset_and_accepts_an_override() {
+        let mut engine = Engine::new();
+        engine.load(DUMP, dictionary()).expect("load");
+        // Loaded dictionary "a\nb\nc\n" -> charset ['', a, b, c, ' '].
+        let logits = vec![0.0f32, 0.9, 0.0, 0.0, 0.0];
+        let value = engine.decode(&logits, 1, 5, 0, None).expect("decode");
+        assert_eq!(value["text"], "a");
+        // The lab's compacted winning-class alphabet overrides the loaded
+        // dictionary: the TopK-patched recognizer emits exactly this shape.
+        let compacted: Vec<String> = ["", "z"].iter().map(|s| (*s).to_owned()).collect();
+        let logits = vec![0.0f32, 0.8];
+        let value = engine.decode(&logits, 1, 2, 0, Some(&compacted)).expect("override");
+        assert_eq!(value["text"], "z");
     }
 
     #[test]

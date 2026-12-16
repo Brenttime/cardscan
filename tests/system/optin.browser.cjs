@@ -89,13 +89,15 @@ async function runCell(browser, dataUrl, switches, budgetMs) {
       const rows = await f.locator('.fs-card').count().catch(() => 0);
       if (rows >= 1 && Date.now() - started > 12000) break;
     }
-    const trace = await f.locator('#app').evaluate(() => window.__scanEngineTrace ?? null).catch(() => null);
-    // The trace lives on the main frame's globalThis; the app runs in the iframe.
-    const traceTop = await page.evaluate(() => window.__scanEngineTrace ?? null).catch(() => null);
+    // The scanner bundle (and its engine trace) lives in the lab iframe.
+    const child = page.frames().find(fr => fr !== page.mainFrame());
+    const trace = child
+      ? await child.evaluate(() => window.__scanEngineTrace ?? null).catch(() => null)
+      : null;
     const trayText = await f.locator('.fs-tray').innerText().catch(() => '');
     const rowTexts = await f.locator('.fs-card').allInnerTexts().catch(() => []);
     await shutter.click({ timeout: 10000 }).catch(() => {});
-    return { trace: trace ?? traceTop, trayText, rows: rowTexts };
+    return { trace, trayText, rows: rowTexts };
   } finally {
     await page.close();
   }
@@ -153,10 +155,14 @@ test('opt-in matrix over the served build', async (t) => {
       const page = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1330, height: 930 } });
       try {
         await mockCamera(page, dataUrl);
-        await page.addInitScript((pairs) => {
+        // The switches are set through the page (not an init script) on
+        // purpose: an init script re-applies them on every navigation, so a
+        // reload would silently re-opt-in and the rollback would never be
+        // observable. localStorage is same-origin shared with the lab iframe.
+        await page.goto(`${ORIGIN}/lab/`, { waitUntil: 'domcontentloaded' });
+        await page.evaluate((pairs) => {
           for (const [k, v] of pairs) window.localStorage.setItem(k, v);
         }, [[KEYS.vision, 'rust'], [KEYS.identity, 'rust']]);
-        await page.goto(`${ORIGIN}/lab/`, { waitUntil: 'domcontentloaded' });
         const f = page.frameLocator('#app');
         await f.locator('.fs-shutter:enabled').click({ timeout: 180000 });
         await page.waitForTimeout(15000);
@@ -167,7 +173,8 @@ test('opt-in matrix over the served build', async (t) => {
         await page.reload({ waitUntil: 'domcontentloaded' });
         await f.locator('.fs-shutter:enabled').click({ timeout: 180000 });
         await page.waitForTimeout(20000);
-        const trace = await f.locator('#app').evaluate(() => window.__scanEngineTrace ?? null);
+        const child = page.frames().find(fr => fr !== page.mainFrame());
+        const trace = child ? await child.evaluate(() => window.__scanEngineTrace ?? null) : null;
         const trayText = await f.locator('.fs-tray').innerText().catch(() => '');
         const rows = await f.locator('.fs-card').allInnerTexts().catch(() => []);
         evidence.cells.rollback = { trace, tray: trayText, rows };
