@@ -1,0 +1,17 @@
+# Test-only native harness (not a production artifact). Runs the real lane-A
+# locate/orientation/sample entry points over a raw RGBA frame dumped from a
+# saved JPEG, printing machine-readable results so the geometry can be compared
+# against the JavaScript detector on the exact same pixels.
+[package]
+name = "cardscan-vision-raw-locate"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Test-only harness exercising lane-A locate/orient/sample on a real frame."
+
+[dependencies]
+cardscan-vision = { path = "../../../rust/vision" }
+
+[profile.release]
+opt-level = 2
