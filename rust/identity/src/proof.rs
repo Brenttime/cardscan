@@ -699,6 +699,290 @@ pub fn required_strips(layout: Layout) -> usize {
     layout.proof_bands().len()
 }
 
+/// The regional (recovery) rule: the control's conservative paper proof,
+/// ported whole from `frontend/src/scanlab/recovery.mjs` `resolve`.
+///
+/// This is a SEPARATE policy from [`resolve`], kept beside it on purpose. It is
+/// the control's conservative paper rule and it reads only the card's own
+/// footer (`Paper` / `Standard`), in the control's band order
+/// `[title, title, collector, collector, set, set]`. A confusion fold can NEVER
+/// authorize a proof through it: the title is fixed by a shared long terminal
+/// token and a full-index cross-check, never by [`crate::text::fold_confusions`].
+/// Every check the control makes is kept:
+///
+/// 1. the batch is one request's complete band set, six bands, every strip
+///    clearing [`MIN_STRIP_CONFIDENCE`];
+/// 2. the two collector bands are one repeated four digit number, never zero;
+/// 3. the two set bands are one English set code the index knows;
+/// 4. exactly one non-sheet printing of that set carries that number, with no
+///    collision and no reprint sheet;
+/// 5. the two title bands share a terminal token of nine or more letters that
+///    names one to three catalog titles, exactly one of which is printed under
+///    the footer's printing;
+/// 6. neither title read is excluded, contradicts the candidate, or is itself a
+///    different catalog name; and
+/// 7. the printing the footer names carries the read set and number, and
+///    [`VerifiedPrinting::proven`] accepts the key.
+///
+/// Because the rule is role-aware - the collector number is read from the
+/// collector bands and the set code from the set bands - evidence whose band
+/// roles are swapped (a set code in the collector column, a number in the set
+/// column) is rejected here instead of proving a printing.
+#[must_use]
+pub fn resolve_regional(catalog: &Catalog, layout: Layout, evidence: &[Evidence]) -> Decision {
+    if !layout.footer_is_own() {
+        return Decision::Miss {
+            reason: Reason("the regional rule reads the card's own footer"),
+        };
+    }
+    let set = match EvidenceSet::try_new(layout, evidence) {
+        Ok(set) => set,
+        Err(fault) => {
+            return match fault.code() {
+                "retry" => Decision::Retry {
+                    reason: Reason(fault.reason()),
+                },
+                _ => Decision::Miss {
+                    reason: Reason(fault.reason()),
+                },
+            };
+        }
+    };
+    let strips = set.strips();
+    if strips
+        .iter()
+        .any(|strip| strip.confidence < MIN_STRIP_CONFIDENCE)
+    {
+        return Decision::Retry {
+            reason: Reason("a strip is below the confidence floor"),
+        };
+    }
+    // Collect the six bands in the control's order. The request table fixes
+    // which band is a title, a collector number and a set code, so the two
+    // collector bands and the two set bands can never be crossed.
+    let requests = crate::layout::strips_for(layout, &set.key().region);
+    let bands_of = |kind: StripKind| -> Vec<&Evidence> {
+        requests
+            .iter()
+            .filter(|request| request.kind == kind)
+            .filter_map(|request| {
+                strips
+                    .iter()
+                    .find(|strip| strip.source.strip == request.id)
+            })
+            .collect()
+    };
+    let titles = bands_of(StripKind::Title);
+    let collectors = bands_of(StripKind::Collector);
+    let sets = bands_of(StripKind::SetCode);
+    if titles.len() != 2 || collectors.len() != 2 || sets.len() != 2 {
+        return Decision::Retry {
+            reason: Reason("the regional rule needs six bands"),
+        };
+    }
+    let a = titles[0].text.trim();
+    let b = titles[1].text.trim();
+    let n = collectors[0].text.trim();
+    let m = collectors[1].text.trim();
+    let s = sets[0].text.trim();
+    let t = sets[1].text.trim();
+    // The collector number: one repeated four digit number, never zero.
+    if !is_four_digit_number(n) || m != n || n.chars().all(|digit| digit == '0') {
+        return Decision::Miss {
+            reason: Reason("the collector bands are not one repeated four digit number"),
+        };
+    }
+    let num = strip_leading_zeros(n);
+    // The set code: one English code both bands agree on, and the index knows.
+    let (Some(code), Some(other)) = (regional_set_code(s), regional_set_code(t)) else {
+        return Decision::Miss {
+            reason: Reason("the set bands are not one English set code"),
+        };
+    };
+    if code != other {
+        return Decision::Miss {
+            reason: Reason("the set bands disagree on the set code"),
+        };
+    }
+    if !catalog.knows_set(&code) {
+        return Decision::Miss {
+            reason: Reason("the set code is not in the index"),
+        };
+    }
+    // The one printing this set and number name.
+    let Some(printing) = find_regional_printing(catalog, &code, &num) else {
+        return Decision::Miss {
+            reason: Reason("the footer does not name exactly one printing"),
+        };
+    };
+    // The title: a shared terminal token naming one to three titles, exactly one
+    // printed under this footer. A confusion fold is never consulted.
+    let normalized: Vec<String> = [a, b]
+        .iter()
+        .map(|read| crate::text::normalize_name(read).text)
+        .collect();
+    let token = normalized[0]
+        .split(' ')
+        .next_back()
+        .unwrap_or("")
+        .to_owned();
+    if token.chars().count() < 9 || !token.chars().all(|ch| ch.is_ascii_lowercase()) {
+        return Decision::Miss {
+            reason: Reason("the title has no long terminal token"),
+        };
+    }
+    if normalized[1].split(' ').next_back().unwrap_or("") != token {
+        return Decision::Miss {
+            reason: Reason("the title bands do not share a terminal token"),
+        };
+    }
+    let matches: Vec<&String> = catalog
+        .names()
+        .iter()
+        .filter(|name| *name == &token || name.ends_with(&format!(" {token}")))
+        .collect();
+    if matches.is_empty() || matches.len() > 3 {
+        return Decision::Miss {
+            reason: Reason("the terminal token names the wrong number of titles"),
+        };
+    }
+    let candidates: Vec<String> = matches
+        .iter()
+        .filter(|name| {
+            catalog
+                .by_title(name)
+                .iter()
+                .any(|index| *index as usize == printing)
+        })
+        .map(|name| (*name).clone())
+        .collect();
+    if candidates.len() != 1 {
+        return Decision::Miss {
+            reason: Reason("the terminal token does not name this printing"),
+        };
+    }
+    let title = candidates[0].clone();
+    // No read may be excluded, contradict the candidate, or be another name.
+    for read in &normalized {
+        if catalog.is_excluded(read) || catalog.is_excluded(&title) {
+            return Decision::Miss {
+                reason: Reason("the title read is excluded"),
+            };
+        }
+        let found = crate::text::find_card_by_ocr(catalog, read);
+        if found.title.as_deref().is_some_and(|named| named != title) {
+            return Decision::Miss {
+                reason: Reason("the title read contradicts the footer"),
+            };
+        }
+        if catalog.name_index().contains_key(read.as_str()) && read != &title {
+            return Decision::Miss {
+                reason: Reason("the title read is another catalog name"),
+            };
+        }
+    }
+    // The printing the footer names must carry the read set and number, and the
+    // checked constructor must accept the key.
+    let entry = match catalog.printing(printing) {
+        Some(entry) => entry,
+        None => {
+            return Decision::Miss {
+                reason: Reason("the named printing is not in the catalog"),
+            }
+        }
+    };
+    if entry.set != code || strip_leading_zeros(&entry.number) != num {
+        return Decision::Miss {
+            reason: Reason("the named printing does not carry the read footer"),
+        };
+    }
+    match VerifiedPrinting::proven(catalog, printing, &code, &num, &title) {
+        Ok(proof) => Decision::Exact(proof),
+        Err(_) => Decision::Miss {
+            reason: Reason("the identity key is incomplete"),
+        },
+    }
+}
+
+/// True when a read is exactly four ASCII digits, the control's `^\d{4}$`.
+fn is_four_digit_number(read: &str) -> bool {
+    let chars: Vec<char> = read.chars().collect();
+    chars.len() == 4 && chars.iter().all(|ch| ch.is_ascii_digit())
+}
+
+/// Strips leading zeros the way `String(Number(n))` does for a digit run:
+/// `"0004"` -> `"4"`, `"0040"` -> `"40"`, and an all-zero run -> `"0"`.
+fn strip_leading_zeros(read: &str) -> String {
+    let trimmed = read.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Strips a trailing run of lowercase letters or a star, the way the recovery
+/// rule compares a physical key number (`254a`, `254★`) to a bare digit.
+fn strip_trailing_mark(number: &str) -> String {
+    let mut chars: Vec<char> = number.chars().collect();
+    while let Some(&last) = chars.last() {
+        if last.is_ascii_lowercase() || last == '\u{2605}' {
+            chars.pop();
+        } else {
+            break;
+        }
+    }
+    chars.into_iter().collect()
+}
+
+/// The one printing this set code and bare number name, or `None` when the
+/// footer is a collision, a reprint sheet, or names nothing. This is the
+/// control's regional-row loop over the physical keys.
+fn find_regional_printing(catalog: &Catalog, set: &str, num: &str) -> Option<usize> {
+    let mut found: Option<usize> = None;
+    for index in 0..catalog.printings().len() {
+        let Some(key) = catalog.physical_key_of(index) else {
+            continue;
+        };
+        if key.set != set || key.number.is_empty() || strip_trailing_mark(&key.number) != num {
+            continue;
+        }
+        if found.is_some() || key.sheet || key.number != num {
+            return None;
+        }
+        found = Some(index);
+    }
+    found
+}
+
+/// Parses the control's English set-code band: three uppercase characters (a
+/// letter then two uppercase letters or digits), an optional single separator
+/// (`·`, a space, `•` or `★`), then `EN`. Returns the lowercased three character
+/// code, or `None` for any other shape.
+fn regional_set_code(read: &str) -> Option<String> {
+    let chars: Vec<char> = read.chars().collect();
+    if chars.len() != 5 && chars.len() != 6 {
+        return None;
+    }
+    if !chars[0].is_ascii_uppercase() {
+        return None;
+    }
+    for ch in chars.get(1..3)? {
+        if !(ch.is_ascii_uppercase() || ch.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let tail_start = if chars.len() == 6 { 4 } else { 3 };
+    if chars.len() == 6 && !matches!(chars[3], '\u{00b7}' | ' ' | '\u{2022}' | '\u{2605}') {
+        return None;
+    }
+    let tail = &chars[tail_start..];
+    if tail.len() != 2 || tail[0] != 'E' || tail[1] != 'N' {
+        return None;
+    }
+    Some(chars[..3].iter().collect::<String>().to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,10 +1018,13 @@ mod tests {
     }
 
     fn evidence(kind: StripKind, text: &str) -> Evidence {
+        // The paper request table orders its bands [title, title, collector,
+        // collector, set, set]: a card face samples its collector number in the
+        // first two footer bands and its set code in the last two.
         let index = match kind {
             StripKind::Title => 0,
-            StripKind::SetCode => 2,
-            StripKind::Collector => 4,
+            StripKind::Collector => 2,
+            StripKind::SetCode => 4,
         };
         Evidence::new(source(&paper_id(index)), kind, text, 0.95).expect("valid evidence")
     }
@@ -925,5 +1212,150 @@ mod tests {
         assert!(
             matches!(decision, Decision::Miss { .. }) || matches!(decision, Decision::Retry { .. })
         );
+    }
+    // ---- The regional (recovery) rule ------------------------------------
+
+    /// A catalog with one Secret-Lair style paper printing: a three letter set
+    /// code, a four digit padded collector number, and a title whose terminal
+    /// token is long enough for the recovery rule to trust.
+    fn regional_catalog() -> Catalog {
+        let mut dump = String::from("v\t1\n");
+        dump += "name\tdemonic consultation\n";
+        dump += "set\tslc\n";
+        dump += "printing\t11111111-1111-1111-1111-111111111111\tslc\t0004\t20210101\t0\n";
+        dump += "title\tdemonic consultation\t0\n";
+        Catalog::parse(&dump).expect("regional fixture")
+    }
+
+    /// The six bands the recovery rule reads, each carrying the text the control
+    /// samples at that band: two titles, two collector numbers, two set codes.
+    fn regional_evidence(title: &str, collector: &str, set: &str) -> Vec<Evidence> {
+        crate::layout::strips_for(Layout::Paper, "r1")
+            .iter()
+            .map(|request| {
+                let text = match request.kind {
+                    StripKind::Title => title,
+                    StripKind::Collector => collector,
+                    StripKind::SetCode => set,
+                };
+                Evidence::new(source(&request.id), request.kind, text, 0.95)
+                    .expect("valid evidence")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_regional_rule_proves_a_four_digit_paper_printing() {
+        let catalog = regional_catalog();
+        let evidence = regional_evidence("Demonic Consultation", "0004", "SLCEN");
+        match resolve_regional(&catalog, Layout::Paper, &evidence) {
+            Decision::Exact(proved) => {
+                assert_eq!(proved.printing_index(), 0);
+                assert_eq!(proved.set(), "slc");
+                assert_eq!(proved.collector(), "4");
+                assert_eq!(proved.title(), "demonic consultation");
+            }
+            other => panic!("the regional rule proved nothing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_regional_rule_rejects_swapped_band_roles() {
+        let catalog = regional_catalog();
+        // The set code in the collector column and the number in the set column:
+        // the roles are exchanged, so the collector band is not a number and the
+        // set band is not a set code. A swapped read names nothing.
+        let strips: Vec<Evidence> = crate::layout::strips_for(Layout::Paper, "r1")
+            .iter()
+            .map(|request| {
+                let text = match request.kind {
+                    StripKind::Title => "Demonic Consultation",
+                    StripKind::Collector => "SLCEN",
+                    StripKind::SetCode => "0004",
+                };
+                Evidence::new(source(&request.id), request.kind, text, 0.95)
+                    .expect("valid evidence")
+            })
+            .collect();
+        let decision = resolve_regional(&catalog, Layout::Paper, &strips);
+        assert_eq!(decision.kind(), "miss");
+    }
+
+    #[test]
+    fn the_regional_rule_never_reads_a_rail_or_an_inset() {
+        let catalog = regional_catalog();
+        let evidence = regional_evidence("Demonic Consultation", "0004", "SLCEN");
+        for layout in [Layout::Stack, Layout::Inset] {
+            let decision = resolve_regional(&catalog, layout, &evidence);
+            assert_eq!(decision.kind(), "miss");
+            assert_eq!(
+                decision.reason_text(),
+                "the regional rule reads the card's own footer"
+            );
+        }
+    }
+
+    #[test]
+    fn the_regional_rule_rejects_a_set_band_that_is_not_english() {
+        let catalog = regional_catalog();
+        // A five character run that is not `<code>EN` names no set.
+        let evidence = regional_evidence("Demonic Consultation", "0004", "SLCXX");
+        let decision = resolve_regional(&catalog, Layout::Paper, &evidence);
+        assert_eq!(decision.kind(), "miss");
+    }
+
+    #[test]
+    fn the_regional_rule_rejects_a_near_match_title_token() {
+        let catalog = regional_catalog();
+        // One letter wrong is not the catalog token: the terminal token must be
+        // the name itself, never a confusion fold.
+        let evidence = regional_evidence("Demonic Consultatyon", "0004", "SLCEN");
+        let decision = resolve_regional(&catalog, Layout::Paper, &evidence);
+        assert_eq!(decision.kind(), "miss");
+    }
+
+    #[test]
+    fn the_regional_rule_rejects_a_short_terminal_token() {
+        let catalog = regional_catalog();
+        // A terminal token under nine letters names nothing the rule will trust.
+        let evidence = regional_evidence("Demonic Consul", "0004", "SLCEN");
+        let decision = resolve_regional(&catalog, Layout::Paper, &evidence);
+        assert_eq!(decision.kind(), "miss");
+    }
+
+    #[test]
+    fn the_regional_rule_rejects_a_number_the_set_does_not_print() {
+        let catalog = regional_catalog();
+        // A four digit number the set never printed names no printing.
+        let evidence = regional_evidence("Demonic Consultation", "0999", "SLCEN");
+        let decision = resolve_regional(&catalog, Layout::Paper, &evidence);
+        assert_eq!(decision.kind(), "miss");
+    }
+
+    #[test]
+    fn the_regional_set_code_parser_accepts_and_rejects_what_it_claims() {
+        assert_eq!(regional_set_code("SLCEN").as_deref(), Some("slc"));
+        assert_eq!(regional_set_code("SLC\u{00b7}EN").as_deref(), Some("slc"));
+        assert_eq!(regional_set_code("M21 EN").as_deref(), Some("m21"));
+        assert_eq!(regional_set_code("0004"), None);
+        assert_eq!(regional_set_code("SLC"), None);
+        assert_eq!(regional_set_code("slcen"), None);
+        assert_eq!(regional_set_code("SLCXX"), None);
+        assert_eq!(regional_set_code("ABCN"), None);
+    }
+
+    #[test]
+    fn the_regional_number_helpers_strip_what_the_control_strips() {
+        assert!(is_four_digit_number("0004"));
+        assert!(!is_four_digit_number("4"));
+        assert!(!is_four_digit_number("12345"));
+        assert!(!is_four_digit_number("00a4"));
+        assert_eq!(strip_leading_zeros("0004"), "4");
+        assert_eq!(strip_leading_zeros("0040"), "40");
+        assert_eq!(strip_leading_zeros("0000"), "0");
+        assert_eq!(strip_leading_zeros("4"), "4");
+        assert_eq!(strip_trailing_mark("4"), "4");
+        assert_eq!(strip_trailing_mark("4a"), "4");
+        assert_eq!(strip_trailing_mark("254\u{2605}"), "254");
     }
 }

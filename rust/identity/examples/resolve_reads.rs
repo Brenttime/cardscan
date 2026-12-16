@@ -1,16 +1,29 @@
-//! Feed raw scene reads to `proof::resolve` and report what the engine decides.
+//! Feed raw scene reads to `proof::resolve` and `proof::resolve_regional` and
+//! report what each policy decides.
 //!
 //! This is the Rust side of the B2 evidence: `experiments/identity/scene-b2.cjs`
 //! runs the real browser scene path over a saved frame and records every raw
 //! strip read; this tool takes those reads - never the expected printing IDs -
-//! and asks the same `proof::resolve` the oracle tests use what it makes of
-//! them, with the provenance the scene actually had (region, frame, generation,
-//! attempt, band).
+//! and asks what each policy makes of them, with the provenance the scene
+//! actually had (region, frame, generation, attempt, band). `proof::resolve` is
+//! the strict general engine; `proof::resolve_regional` is the control's
+//! conservative paper rule ported from `frontend/src/scanlab/recovery.mjs`, and
+//! the two are reported side by side so a divergence is visible per region.
 //!
 //! Input is one strip per TSV line, nine tab-separated columns:
 //!
 //! ```text
 //! region  frame  generation  attempt  layout  strip_id  kind  confidence  text
+//! ```
+//!
+//! Output is one TSV line per request: the eleven general-policy columns first
+//! (the original ten plus a candidate count), then seven regional-policy
+//! columns so both decisions sit on one line:
+//!
+//! ```text
+//! region layout kind reason title set collector scryfall_id strips blank
+//!        candidates regional_kind regional_reason regional_title regional_set
+//!        regional_collector regional_scryfall_id regional_candidates
 //! ```
 //!
 //! A strip whose decode is empty is not evidence and is skipped; the count of
@@ -118,20 +131,67 @@ fn main() {
             }
         }
         let decision = proof::resolve(&catalog, layout, &evidence);
-        let (title, set, collector, scryfall) = match &decision {
-            Decision::Exact(proof) => (
-                proof.title().to_owned(),
-                proof.set().to_owned(),
-                proof.collector().to_owned(),
-                proof.scryfall_id().to_owned(),
-            ),
-            _ => (String::new(), String::new(), String::new(), String::new()),
-        };
+        let regional = proof::resolve_regional(&catalog, layout, &evidence);
         println!(
-            "{region}\t{layout_name}\t{}\t{}\t{title}\t{set}\t{collector}\t{scryfall}\t{}\t{blank}",
-            decision.kind(),
-            decision.reason_text(),
-            evidence.len(),
+            "{region}\t{layout_name}\t{gkind}\t{greason}\t{gtitle}\t{gset}\t{gcollector}\t{gscryfall}\t{strips}\t{blank}\t{gcandidates}\t{rkind}\t{rreason}\t{rtitle}\t{rset}\t{rcollector}\t{rscryfall}\t{rcandidates}",
+            gkind = decision.kind(),
+            greason = decision.reason_text(),
+            gtitle = exact_title(&decision),
+            gset = exact_set(&decision),
+            gcollector = exact_collector(&decision),
+            gscryfall = exact_scryfall(&decision),
+            strips = evidence.len(),
+            blank = blank,
+            gcandidates = candidate_count(&decision),
+            rkind = regional.kind(),
+            rreason = regional.reason_text(),
+            rtitle = exact_title(&regional),
+            rset = exact_set(&regional),
+            rcollector = exact_collector(&regional),
+            rscryfall = exact_scryfall(&regional),
+            rcandidates = candidate_count(&regional),
         );
+    }
+}
+
+/// How many printings the decision leaves the user to choose between: one for an
+/// exact proof, the candidate list for a choice, none for a retry or a miss.
+fn candidate_count(decision: &Decision) -> usize {
+    match decision {
+        Decision::Exact(_) => 1,
+        Decision::Choice { candidates, .. } => candidates.len(),
+        Decision::Retry { .. } | Decision::Miss { .. } => 0,
+    }
+}
+
+/// The exact proof's title, or empty when the decision is not an exact proof.
+fn exact_title(decision: &Decision) -> String {
+    match decision {
+        Decision::Exact(proof) => proof.title().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The exact proof's set code, or empty when the decision is not an exact proof.
+fn exact_set(decision: &Decision) -> String {
+    match decision {
+        Decision::Exact(proof) => proof.set().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The exact proof's collector number, or empty when not an exact proof.
+fn exact_collector(decision: &Decision) -> String {
+    match decision {
+        Decision::Exact(proof) => proof.collector().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The exact proof's Scryfall id, or empty when not an exact proof.
+fn exact_scryfall(decision: &Decision) -> String {
+    match decision {
+        Decision::Exact(proof) => proof.scryfall_id().to_owned(),
+        _ => String::new(),
     }
 }

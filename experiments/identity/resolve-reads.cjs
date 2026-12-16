@@ -35,19 +35,31 @@ capture.frames.forEach((frame, fi) => {
       lines.push([regionId, frameId, 1, 0, rg.layout, `${regionId}:title:${i}`, 'title', fmt(read.conf), read.text ?? ''].join('\t'));
     });
     footer.forEach((read, i) => {
-      const kind = i < 2 ? 'set' : 'collector';
+      const kind = footerRole(rg.layout, i);
       lines.push([regionId, frameId, 1, 0, rg.layout, `${regionId}:footer:${i}`, kind, fmt(read.conf), read.text ?? ''].join('\t'));
     });
     const ctl = results.get(rg.number);
     control.push({
       frame: frame.frame, frameId, region: regionId, number: rg.number, layout: rg.layout,
-      js: ctl ? { ok: ctl.ok, title: ctl.title, set: ctl.set, num: ctl.num, choices: ctl.choices, error: ctl.error } : null,
+      js: ctl ? { ok: ctl.ok, title: ctl.title, set: ctl.set, num: ctl.num, scryfallId: ctl.scryfallId, choices: ctl.choices, error: ctl.error } : null,
     });
   }
 });
 function fmt(conf) {
   const n = Number(conf);
   return Number.isFinite(n) ? n.toFixed(6) : '0';
+}
+// The evidence role of one footer band in a layout's own footer order. A card
+// face (paper/standard) samples its collector number in the first two bands and
+// its set code in the last two - the control reads `0004` first and `SLCEN`
+// second - so band 0 and 1 are `collector` and bands 2 and 3 are `set`. This
+// mirrors `layout.rs` `Layout::footer_role` and `adapter.mjs` `footer_role`, so
+// the harness labels each band exactly as the engine and the control read it.
+function footerRole(layout, index) {
+  if (layout === 'paper' || layout === 'standard') {
+    return index < 2 ? 'collector' : 'set';
+  }
+  return index < 2 ? 'set' : 'collector';
 }
 fs.mkdirSync(path.dirname(path.resolve(outTsv)), { recursive: true });
 fs.writeFileSync(path.resolve(outTsv), lines.join('\n') + '\n');
