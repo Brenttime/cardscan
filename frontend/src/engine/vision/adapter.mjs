@@ -87,7 +87,7 @@ export function encodeRegions(regions) {
     pushU64(r.trackId);
     pushU64(r.generation);
     for (const pt of r.corners) { pushF32(pt.x); pushF32(pt.y); }
-    pushU8(Math.round(r.rotationCW / 90));
+    pushU32(r.rotationCW);
     pushStr(r.layout);
     pushF32(r.quality);
     pushI32(r.priority);
@@ -132,12 +132,20 @@ export function createVisionEngine(backend) {
   function sample(frame, requests) {
     const bad = validateFrame(frame);
     if (bad) return err(bad, `frame:${frame && frame.width}x${frame && frame.height}`);
+    if (!Array.isArray(requests)) return err(OutcomeCode.InvalidInput, 'sample:requests-not-an-array');
     if (!have) return err(OutcomeCode.Unsupported, 'vision-backend');
+    let requestsBytes;
+    try {
+      requestsBytes = encodeRequests(requests);
+    } catch (e) {
+      // A malformed request is a caller error, surfaced as invalid_input.
+      return err(OutcomeCode.InvalidInput, String(e && e.message ? e.message : e));
+    }
     try {
       const outBytes = backend.sample(frame.rgba8, {
         version: frame.version, epoch: frame.epoch, frameId: frame.frameId,
         capturedMs: frame.capturedMs, width: frame.width, height: frame.height,
-        strideBytes: frame.strideBytes, requests,
+        strideBytes: frame.strideBytes, requests, requestsBytes,
       });
       const strips = decodeStrips(outBytes);
       return ok({ epoch: frame.epoch, frameId: frame.frameId, strips });
@@ -147,6 +155,109 @@ export function createVisionEngine(backend) {
   }
 
   return { contractVersion: CONTRACT_VERSION, role: 'vision', locate, sample };
+}
+
+// ---------------------------------------------------------------------------
+// Sampling wire codec (mirrors rust/vision/src/codec.rs encode_requests /
+// encode_strip_metadata). The v1 contract's StripRequest carries a normalized
+// { x, y, w, h } rect and a pixel-treatment label; the rlib expects the rect as
+// [ x0, x1, y0, y1 ] and a band-role treatment. These helpers translate.
+// ---------------------------------------------------------------------------
+
+// rlib StripTreatment wire labels (codec.rs treatment_to_u8). NOTE: the v1
+// contract's `treatment` examples ('native' | 'rectified' | 'enhanced') are a
+// pixel-processing taxonomy that does not yet line up with these band roles;
+// unknown labels fall back to 'preview'. Aligning the two taxonomies is a
+// lane-C reconciliation item, tracked in the handoff.
+const TREATMENT_WIRE = Object.freeze({ title: 0, footer: 1, art: 2, retro: 3, preview: 4 });
+const treatmentWire = (t) => TREATMENT_WIRE[String(t).toLowerCase()] ?? TREATMENT_WIRE.preview;
+
+// The rlib SampleRequest carries the region's source quad, which the v1
+// StripRequest omits. When the host supplies it (request.quad / request.corners)
+// it is echoed verbatim; otherwise a degenerate placeholder is encoded and the
+// real quad must come from the located region at integration.
+function requestQuad(r) {
+  const q = r.quad ?? r.corners;
+  if (Array.isArray(q) && q.length === 4) {
+    return q.map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }));
+  }
+  return [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0, y: 1 },
+  ];
+}
+
+const u32 = (v) => {
+  if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) {
+    throw new TypeError(`expected u32, got ${v}`);
+  }
+  return v;
+};
+
+/** Encode v1 StripRequest[] into the lane-A request codec. Throws on bad shape. */
+export function encodeRequests(requests) {
+  if (!Array.isArray(requests)) throw new TypeError('requests must be an array');
+  const bytes = [];
+  const pushU8 = (v) => bytes.push(v & 0xff);
+  const pushU32 = (v) => { for (let i = 0; i < 4; i += 1) pushU8((v >>> (8 * i)) & 0xff); };
+  const pushU64 = (v) => { const bi = BigInt(v); for (let i = 0; i < 8; i += 1) pushU8(Number((bi >> BigInt(8 * i)) & 0xffn)); };
+  const pushF32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, v, true); for (let i = 0; i < 4; i += 1) pushU8(b[i]); };
+
+  pushU32(requests.length);
+  for (const r of requests) {
+    if (!r || typeof r !== 'object') throw new TypeError('request must be an object');
+    const k = r.key ?? {};
+    pushU32(u32(r.stripId ?? 0));
+    pushU64(BigInt(k.epoch ?? 0));
+    pushU64(BigInt(k.frameId ?? 0));
+    pushU32(u32(k.regionId ?? 0));
+    pushU64(BigInt(k.trackId ?? 0));
+    pushU64(BigInt(k.generation ?? 0));
+    pushU32(u32(k.attemptId ?? 0));
+    for (const p of requestQuad(r)) { pushF32(p.x); pushF32(p.y); }
+    const rect = r.rect ?? {};
+    // v1 { x, y, w, h } -> rlib [ x0, x1, y0, y1 ].
+    pushF32(Number(rect.x) || 0);
+    pushF32((Number(rect.x) || 0) + (Number(rect.w) || 0));
+    pushF32(Number(rect.y) || 0);
+    pushF32((Number(rect.y) || 0) + (Number(rect.h) || 0));
+    pushU8(treatmentWire(r.treatment));
+    pushU32(u32(r.outHeight ?? 0));
+  }
+  return Uint8Array.from(bytes);
+}
+
+/** Decode the rlib strip-metadata codec into contract-shaped strip records. */
+export function decodeStripMetadata(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 4) throw new Error('strips: truncated');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset);
+  const n = dv.getUint32(0, true);
+  const strips = [];
+  let o = 4;
+  for (let i = 0; i < n; i += 1) {
+    const stripId = dv.getUint32(o, true); o += 4;
+    const epoch = Number(dv.getBigUint64(o, true)); o += 8;
+    const frameId = Number(dv.getBigUint64(o, true)); o += 8;
+    const regionId = dv.getUint32(o, true); o += 4;
+    const trackId = Number(dv.getBigUint64(o, true)); o += 8;
+    const generation = Number(dv.getBigUint64(o, true)); o += 8;
+    const attemptId = dv.getUint32(o, true); o += 4;
+    const treatment = dv.getUint8(o); o += 1;
+    const width = dv.getUint32(o, true); o += 4;
+    const height = dv.getUint32(o, true); o += 4;
+    const valid = dv.getUint8(o) !== 0; o += 1;
+    strips.push({
+      stripId,
+      key: { epoch, frameId, regionId, trackId, generation, attemptId },
+      treatment,
+      width,
+      height,
+      valid,
+    });
+  }
+  return strips;
 }
 
 // Decoders are intentionally minimal: they validate the stream is well-formed
@@ -164,7 +275,7 @@ export function decodeRegions(bytes) {
     const generation = Number(dv.getBigUint64(o, true)); o += 8;
     const corners = [];
     for (let c = 0; c < 4; c += 1) { const x = dv.getFloat32(o, true); o += 4; const y = dv.getFloat32(o, true); o += 4; corners.push({ x, y }); }
-    const rotationCW = dv.getUint8(o) * 90; o += 1;
+    const rotationCW = dv.getUint32(o, true); o += 4;
     const layoutLen = dv.getUint32(o, true); o += 4;
     const layout = dec.decode(bytes.subarray(o, o + layoutLen)); o += layoutLen;
     const quality = dv.getFloat32(o, true); o += 4;
@@ -175,10 +286,23 @@ export function decodeRegions(bytes) {
 }
 
 function decodeStrips(bytes) {
-  // Strip payloads carry RGB8 buffers the host transfers directly; the adapter
-  // surfaces metadata + validity and leaves pixel buffers to the bridge.
+  // The lane-A strip-metadata codec carries identity, geometry and validity but
+  // NOT the RGB8 pixels (codec.rs: "Pixel buffers travel separately"). The
+  // bridge (lane C) attaches rgb8/inBounds to each record by transfer; until
+  // then the adapter surfaces the metadata and leaves the pixel buffers empty
+  // rather than fabricating them.
   if (!(bytes instanceof Uint8Array)) throw new Error('strips: missing buffer');
-  return [];
+  const meta = decodeStripMetadata(bytes);
+  return meta.map((m) => ({
+    stripId: m.stripId,
+    key: m.key,
+    width: m.width,
+    height: m.height,
+    rgb8: new Uint8Array(0),
+    valid: m.valid,
+    inBounds: m.valid,
+    treatment: m.treatment,
+  }));
 }
 
 // Named exports required by the plan: locate(frame, mode) and sample(frame,
