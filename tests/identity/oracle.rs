@@ -431,11 +431,14 @@ fn mixed_regions_frames_and_generations_are_refused() {
     )[5]
     .clone();
     cases.push((later_attempt, EvidenceFault::MixedRequest));
-    // One band missing, and one band read twice.
+    // One band missing, and one band read twice. The missing band is the last
+    // one the request table asks for, whatever role that band carries in this
+    // layout, so the expectation follows the band rather than hardcoding it.
+    let last_kind = base[base.len() - 1].kind;
     cases.push((
-        base[..5].to_vec(),
+        base[..base.len() - 1].to_vec(),
         EvidenceFault::Incomplete {
-            missing: vec![StripKind::Collector],
+            missing: vec![last_kind],
         },
     ));
     let mut twice = base.clone();

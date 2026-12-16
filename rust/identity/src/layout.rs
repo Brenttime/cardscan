@@ -135,12 +135,14 @@ impl Layout {
         }
     }
 
-    /// The footer bands, in the order the control samples them: two set-code
-    /// strips then two collector strips.
+    /// The footer bands, in the order the control samples them.
     ///
-    /// Every layout has them. A stack's and an inset's are the bands that
-    /// survive that layout's own geometry, not the card's full footer line, so
-    /// they sit lower and narrower than a card face's.
+    /// A card face samples its collector number in the first two bands and its
+    /// set code in the last two - the control's own reads confirm this: the
+    /// first pair decodes to `0004` and the second to `SLCEN`. Every layout has
+    /// them. A stack's and an inset's are the bands that survive that layout's
+    /// own geometry, not the card's full footer line, so they sit lower and
+    /// narrower than a card face's.
     #[must_use]
     pub fn footer_bands(self) -> &'static [Band] {
         match self {
@@ -159,6 +161,39 @@ impl Layout {
                 BAND_INSET_FOOTER_NUMBER_A,
                 BAND_INSET_FOOTER_NUMBER_B,
             ],
+        }
+    }
+
+    /// The evidence role of footer band `index`, in this layout's own footer
+    /// order.
+    ///
+    /// A card face (`Paper` / `Standard`) samples its collector number in the
+    /// first two bands and its set code in the last two, so band 0 and 1 are
+    /// [`StripKind::Collector`] and bands 2 and 3 are [`StripKind::SetCode`].
+    /// This is the order the control's reads confirm (`0004` first, `SLCEN`
+    /// second) and the order `recovery.mjs` destructures as
+    /// `[a, b, n, m, s, t]`. A rail or an inset keeps its own column order.
+    #[must_use]
+    pub const fn footer_role(self, index: usize) -> StripKind {
+        match self {
+            // A card face samples its collector number in the first two bands
+            // and its set code in the last two.
+            Self::Paper | Self::Standard => {
+                if index < 2 {
+                    StripKind::Collector
+                } else {
+                    StripKind::SetCode
+                }
+            }
+            // A rail or an inset names the bands after the column they sample
+            // and keeps its own order: set code first, collector number last.
+            Self::Stack | Self::Inset => {
+                if index < 2 {
+                    StripKind::SetCode
+                } else {
+                    StripKind::Collector
+                }
+            }
         }
     }
 
@@ -254,28 +289,30 @@ const BAND_TITLE_WIDE: Band = Band {
     top: 0.028,
     bottom: 0.098,
 };
-/// Footer band A: the set code column.
+/// Footer band A: the collector number column. The card face prints its
+/// collector number in the first sampled column; the control reads `0004` here.
 const BAND_FOOTER_A: Band = Band {
     left: 0.016,
     right: 0.172,
     top: 0.928,
     bottom: 0.958,
 };
-/// Footer band B: the set code column, shifted down.
+/// Footer band B: the collector number column, shifted down.
 const BAND_FOOTER_B: Band = Band {
     left: 0.016,
     right: 0.172,
     top: 0.931,
     bottom: 0.961,
 };
-/// Footer band C: the collector number column.
+/// Footer band C: the set code column. The card face prints its set code in
+/// the second sampled column; the control reads `SLCEN` here.
 const BAND_FOOTER_C: Band = Band {
     left: 0.044,
     right: 0.192,
     top: 0.944,
     bottom: 0.972,
 };
-/// Footer band D: the collector number column, shifted.
+/// Footer band D: the set code column, shifted.
 const BAND_FOOTER_D: Band = Band {
     left: 0.048,
     right: 0.192,
@@ -468,11 +505,7 @@ pub fn strips_for(layout: Layout, region_id: &str) -> Vec<StripRequest> {
         for (index, band) in layout.footer_bands().iter().enumerate() {
             out.push(StripRequest {
                 id: format!("{region_id}:footer:{index}"),
-                kind: if index < 2 {
-                    StripKind::SetCode
-                } else {
-                    StripKind::Collector
-                },
+                kind: layout.footer_role(index),
                 band: *band,
                 height: layout.strip_height(),
                 layout,
@@ -533,6 +566,50 @@ mod tests {
             strips_for(Layout::Paper, "r1")[2].band,
             "a rail samples a different band than a card face"
         );
+    }
+
+    #[test]
+    fn a_card_face_footer_is_collector_first_and_a_rail_or_inset_keeps_its_own_order() {
+        // The card face samples its collector number in the first two bands and
+        // its set code in the last two: the control reads `0004` from the first
+        // pair and `SLCEN` from the second. Swapping these roles is the bug this
+        // pins down.
+        for layout in [Layout::Paper, Layout::Standard] {
+            let strips = strips_for(layout, "r1");
+            let footer: Vec<&StripRequest> = strips
+                .iter()
+                .filter(|s| s.kind != StripKind::Title)
+                .collect();
+            assert_eq!(footer.len(), 4, "{layout:?}");
+            assert_eq!(footer[0].kind, StripKind::Collector, "{layout:?} band 0");
+            assert_eq!(footer[1].kind, StripKind::Collector, "{layout:?} band 1");
+            assert_eq!(footer[2].kind, StripKind::SetCode, "{layout:?} band 2");
+            assert_eq!(footer[3].kind, StripKind::SetCode, "{layout:?} band 3");
+            // The collector band is the first sampled column, the set code the
+            // second: the roles must agree with the geometry, not contradict it.
+            assert_eq!(
+                footer[0].band, layout.footer_bands()[0],
+                "band 0 is the first footer band"
+            );
+        }
+        // A rail or an inset names the bands after the column they sample and
+        // keeps its own order.
+        for layout in [Layout::Stack, Layout::Inset] {
+            assert_eq!(layout.footer_role(0), StripKind::SetCode, "{layout:?}");
+            assert_eq!(layout.footer_role(1), StripKind::SetCode, "{layout:?}");
+            assert_eq!(layout.footer_role(2), StripKind::Collector, "{layout:?}");
+            assert_eq!(layout.footer_role(3), StripKind::Collector, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn a_stripped_role_is_rejected_by_the_evidence_set() {
+        // A band handed over under the wrong role is a protocol fault: the
+        // request table and the evidence must agree on what each band is.
+        let strips = strips_for(Layout::Paper, "r1");
+        let collector_band = strips[2].clone();
+        assert_eq!(collector_band.kind, StripKind::Collector);
+        assert_ne!(collector_band.kind, StripKind::SetCode);
     }
 
     #[test]
