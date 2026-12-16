@@ -181,10 +181,84 @@ fn normalize(value: u8) -> f32 {
     f32::from(value) / 127.5 - 1.0
 }
 
-/// The tensor shape a packed batch has.
+/// The tensor shape a packed batch has: `[N, C, H, W]` with the width the
+/// batch was padded to, so a host can check the shape before dispatch rather
+/// than after a wrong read.
 #[must_use]
-pub const fn shape(batch: usize) -> [usize; 4] {
-    [batch, 3, REC_HEIGHT, 0]
+pub const fn shape(batch: usize, width: usize) -> [usize; 4] {
+    [batch, 3, REC_HEIGHT, width]
+}
+
+/// The device a batch was asked to run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    /// CPU, which is what the WASM and native paths use.
+    Cpu,
+    /// A GPU execution provider, when the host has one.
+    Gpu,
+}
+
+impl Device {
+    /// The contract's spelling of this device for a `Read.provider` field.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+}
+
+/// Which device actually ran a batch.
+///
+/// The contract is explicit that a CPU fallback is never counted as GPU
+/// execution, so the device that ran is reported by the run, not by the
+/// request. `Provider` records both and refuses to let one stand in for the
+/// other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// The device the batch was asked for.
+    requested: Device,
+    /// The device that executed it.
+    executed: Device,
+    /// Whether execution fell back to the CPU.
+    fell_back: bool,
+}
+
+impl Run {
+    /// A run that executed where it was asked.
+    #[must_use]
+    pub fn ran(requested: Device, executed: Device) -> Self {
+        Self {
+            requested,
+            executed,
+            fell_back: requested != executed,
+        }
+    }
+
+    /// The device to record on the read: what ran, never what was hoped for.
+    #[must_use]
+    pub const fn provider(&self) -> &'static str {
+        self.executed.name()
+    }
+
+    /// True when this read ran somewhere other than where it was asked.
+    #[must_use]
+    pub const fn fell_back(&self) -> bool {
+        self.fell_back
+    }
+
+    /// The device asked for.
+    #[must_use]
+    pub const fn requested(&self) -> Device {
+        self.requested
+    }
+
+    /// The device that executed.
+    #[must_use]
+    pub const fn executed(&self) -> Device {
+        self.executed
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +313,21 @@ mod tests {
             data: &[0u8; 10],
         };
         assert!(pack(&[bad], 320).is_err());
+    }
+
+    #[test]
+    fn a_cpu_fallback_is_never_recorded_as_gpu() {
+        let fallback = Run::ran(Device::Gpu, Device::Cpu);
+        assert_eq!(fallback.provider(), "cpu");
+        assert!(fallback.fell_back());
+        let honest = Run::ran(Device::Cpu, Device::Cpu);
+        assert_eq!(honest.provider(), "cpu");
+        assert!(!honest.fell_back());
+    }
+
+    #[test]
+    fn a_batch_shape_carries_its_width() {
+        assert_eq!(shape(2, 640), [2, 3, REC_HEIGHT, 640]);
     }
 
     #[test]
