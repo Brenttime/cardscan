@@ -325,6 +325,14 @@ impl Catalog {
         &self.digit_codes
     }
 
+    /// Every title that has at least one printing, sorted.
+    #[must_use]
+    pub fn titles(&self) -> Vec<&str> {
+        let mut titles: Vec<&str> = self.by_title.keys().map(String::as_str).collect();
+        titles.sort_unstable();
+        titles
+    }
+
     /// Digit-bearing codes scoped to one title, for proof-only filtering.
     ///
     /// A standalone code field is a code for every title, but a code found

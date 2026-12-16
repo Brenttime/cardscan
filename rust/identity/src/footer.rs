@@ -125,10 +125,17 @@ impl<'a> SetCodeView<'a> {
     #[must_use]
     pub fn is_set_code_run(&self, run: &str) -> bool {
         let lower = run.to_lowercase();
-        self.catalog
-            .digit_set_codes()
-            .iter()
-            .any(|code| lower.starts_with(code.as_str()) && tail_is_language(&lower[code.chars().count()..]))
+        if self.catalog.knows_set(&lower) {
+            return true;
+        }
+        // A digit-bearing code with a short language tail is a code field even
+        // when the tail is part of the same run.
+        self.catalog.digit_set_codes().iter().any(|code| {
+            let code_len = code.chars().count();
+            lower.len() > code_len
+                && lower.starts_with(code.as_str())
+                && tail_is_language(&lower[code_len..])
+        })
     }
 
     /// The set code [`SetCodeView::code_at`] would read, or every code found.
