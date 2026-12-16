@@ -123,10 +123,10 @@ export function orient(frame, region, opposite = false) {
     if (stack && stack.x > stack.w / 2) turn = true;
   }
   if (opposite) turn = !turn;
-  const quad = turn ? b : a;
+  let quad = turn ? b : a;
   if (stack && turn) stack = findStack(frame, cardToFrame(quad));
   const bar = turn ? top : bottom;
-  const rotation = (region.rotated ? 90 : 0) + (turn ? 180 : 0);
+  let rotation = (region.rotated ? 90 : 0) + (turn ? 180 : 0);
   if (bar && bar.y > 670) {
     // An inset border: the bottom line was the end of the text box.
     // Restore the black rim for the footer; title still uses the inset.
@@ -137,6 +137,21 @@ export function orient(frame, region, opposite = false) {
   if (bar) {
     const q = paperQuad(frame, quad, bar, rotation);
     if (q) return { quad: q, paper: true, rotation };
+    // The bar is only evidence once its light-paper fit succeeds, and a dark
+    // sleeved card has no light paper to fit. A title rail is an independent
+    // geometric observation, so look for one before falling back to the
+    // standard bands, which are not readable text on a stacked card.
+    let rail = findStack(frame, cardToFrame(quad));
+    // A rail leads the title, so it belongs on the left-hand half. While it
+    // does not, this orientation is still the wrong way up: turn the card and
+    // re-detect on the pixels that orientation actually shows.
+    if (rail && rail.x > rail.w / 2 && !opposite) {
+      turn = !turn;
+      quad = turn ? b : a;
+      rotation = (region.rotated ? 90 : 0) + (turn ? 180 : 0);
+      rail = findStack(frame, cardToFrame(quad));
+    }
+    if (rail) return { quad, stack: rail, rotation };
   }
   return { quad, stack, rotation };
 }

@@ -62,7 +62,9 @@ export function findStack({ data, width, height }, matrix) {
   return { ...stack, letters };
 }
 
-function glyphs({ profile: p, start }, threshold = 24) {
+/** Ink runs along the fitted rail, cut into letters. Geometry only: it counts
+ * strokes, it never knows how many letters a title holds. */
+export function glyphs({ profile: p, start }, threshold = 24) {
   const spans = [];
   for (let i = 0; i < p.length; i++) {
     if (p[i] < threshold) continue;
@@ -70,7 +72,35 @@ function glyphs({ profile: p, start }, threshold = 24) {
     if (prev && start + i - prev.end <= 2) prev.end = start + i;
     else spans.push({ start: start + i, end: start + i });
   }
-  return spans.filter((r) => r.end - r.start >= 8);
+  return spans.filter((r) => r.end - r.start >= 8).flatMap((r) => split(r, start, p));
+}
+
+// Two letters on a sleeve rail can be welded together when the valley
+// between them never falls below the threshold: the neighbouring strokes keep
+// the brightest pixel of the sampling window bright. A run wider than a
+// letter has to hold more than one, so cut it at its deepest interior local
+// minimum and keep the halves only while both are still letter-sized. This
+// measures the ink; it never assumes how many letters a title holds.
+const WIDE = 22;
+function split({ start, end }, base, p) {
+  if (end - start <= WIDE) return [{ start, end }];
+  const a = start - base,
+    b = end - base;
+  let cut = -1,
+    depth = Infinity;
+  for (let i = a + 1; i < b; i++) {
+    if (p[i] > p[i - 1] || p[i] > p[i + 1]) continue;
+    if (p[i] < depth) {
+      depth = p[i];
+      cut = i;
+    }
+  }
+  if (cut < 0) return [{ start, end }];
+  const left = { start, end: base + cut - 1 };
+  const right = { start: base + cut + 1, end };
+  if (left.end - left.start < 8 || right.end - right.start < 8) return [{ start, end }];
+  if (left.end - left.start > WIDE || right.end - right.start > WIDE) return [{ start, end }];
+  return [left, right];
 }
 
 // Compose a horizontal recognizer strip. Use measured glyph centers, not
