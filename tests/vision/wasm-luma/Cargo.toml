@@ -1,0 +1,25 @@
+# Lane-A wasm execution harness (test tooling, not a production artifact).
+#
+# A tiny `cdylib` that links the real `cardscan-vision` rlib and exports the
+# luma kernels over an index-based FFI (no raw pointers, no `unsafe`). The JS
+# driver `run.cjs` instantiates the produced `.wasm` in Node and checks the
+# scalar and vectorized kernels against an independent JavaScript luma
+# reference for both the plain and `-Ctarget-feature=+simd128` builds.
+[package]
+name = "cardscan-vision-wasm-luma"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Test-only wasm harness executing the lane-A luma kernels under Node."
+
+[lib]
+name = "cardscan_vision_wasm_luma"
+crate-type = ["cdylib"]
+
+[dependencies]
+cardscan-vision = { path = "../../../rust/vision" }
+
+[profile.release]
+opt-level = 3
+
