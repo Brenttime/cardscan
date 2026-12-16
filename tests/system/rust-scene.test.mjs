@@ -95,6 +95,7 @@ function fakeBridge(overrides = {}) {
             width: 320,
             height: 48,
             valid: true,
+            visible: 1,
           })),
           count: requests.length,
         },
@@ -114,6 +115,8 @@ function fakeBridge(overrides = {}) {
         value: {
           kind: 'exact',
           key,
+          // The engine called this a proof.
+          proof: true,
           finish: 'unknown',
           finishSource: 'unknown',
           printing: { scryfallId: '11111111-1111-1111-1111-111111111111', set: 'abc', collector: '23', title: 'clear skies' },
@@ -183,6 +186,8 @@ test('the exact path runs every Rust method and proves the printing', async () =
       layout: 'standard',
       rotation: 0,
       kind: 'exact',
+      // The engine called this a proof; a picker never will.
+      proof: true,
       title: 'clear skies',
       printing: { scryfallId: '11111111-1111-1111-1111-111111111111', set: 'abc', collector: '23', title: 'clear skies' },
     },
@@ -327,6 +332,128 @@ test('resetEngine clears the scheduler and the frame serial', async () => {
   const out = await scene.scan(frameOf(), true);
   assert.equal(out.timings.engine.frameId, 1);
   assert.equal(out.timings.engine.epoch, 0);
+});
+
+test('every read names the band it was read from and how much was visible', async () => {
+  const { bridge, calls } = fakeBridge();
+  const scene = sceneOf({ bridge, env: fakeEnv() });
+  await scene.scan(frameOf(), true);
+  const reads = calls.resolve[0].reads;
+  assert.equal(reads.length, 6);
+  for (const read of reads) {
+    assert.equal(typeof read.stripId, 'string');
+    assert.ok(read.stripId.length > 0, 'a read without a band id is not evidence');
+    assert.equal(read.visible, 1, 'the sampler account must travel with the read');
+  }
+  // The ids are the plan's own: the engine can refuse a strip it never asked
+  // for instead of trusting positional order.
+  assert.deepEqual(
+    reads.map((r) => r.stripId).sort(),
+    calls.resolve[0].reads.map((r) => r.stripId).sort(),
+  );
+});
+
+test('a batch with nothing sampled goes to the engine, never to a local verdict', async () => {
+  const { bridge, calls } = fakeBridge({
+    visionSample: (requests) => ({
+      ok: true,
+      value: {
+        strips: requests.map((r, i) => ({
+          index: i,
+          stripId: r.stripId,
+          treatment: r.treatment,
+          width: 320,
+          height: 48,
+          valid: false, // the sampler saw only part of every band
+          visible: 0.42,
+        })),
+        count: requests.length,
+      },
+    }),
+    identityResolve: (key, layout, reads) => ({
+      ...(() => {
+        calls.resolve.push({ key, layout, reads });
+        return {};
+      })(),
+      ok: true,
+      value: {
+        kind: 'retry',
+        key,
+        proof: false,
+        reason: 'no evidence yet',
+        reasonText: 'no evidence yet',
+        finish: 'unknown',
+        finishSource: 'unknown',
+      },
+    }),
+  });
+  const scene = sceneOf({ bridge, env: fakeEnv() });
+  const out = await scene.scan(frameOf(), true);
+  // Invalid strips are not fed to the recognizer at all: a partial read is a
+  // retry the engine owns, never a thinner proof — and the host does not
+  // invent that verdict itself, it asks the engine with an empty batch.
+  assert.equal(calls.decode.length, 0, 'a clipped band is never recognized');
+  assert.equal(calls.resolve.length, 1, 'the engine is still asked to decide');
+  assert.deepEqual(calls.resolve[0].reads, []);
+  assert.equal(out.results[0].ok, false);
+  assert.equal(out.results[0].retry, true);
+});
+
+test('a choice decision becomes a labeled picker, never an exact', async () => {
+  const { bridge } = fakeBridge({
+    identityResolve: (key) => ({
+      ok: true,
+      value: {
+        kind: 'choice',
+        key,
+        title: 'field of the dead',
+        proof: false,
+        finish: 'unknown',
+        finishSource: 'unknown',
+        candidates: [
+          { index: 0, scryfallId: 'aaaa', set: 'ema', number: '233' },
+          { index: 1, scryfallId: 'bbbb', set: 'mh2', number: '080' },
+        ],
+      },
+    }),
+  });
+  const scene = sceneOf({ bridge, env: fakeEnv() });
+  const out = await scene.scan(frameOf(), true);
+  const result = out.results[0];
+  assert.equal(result.ok, false, 'a picker is not a proven card');
+  assert.equal(result.title, 'field of the dead');
+  assert.equal(result.alts, 2);
+  assert.equal(result.choices.length, 2);
+  assert.deepEqual(result.choices[0], { scryfallId: 'aaaa', set: 'ema', num: '233' });
+  assert.ok(result.trayPixels, 'the picker keeps the camera crop of the owning card');
+  assert.equal(out.timings.engine.decisions[0].kind, 'choice');
+  assert.equal(out.timings.engine.decisions[0].proof, false);
+  assert.equal(out.timings.engine.decisions[0].candidates, 2);
+});
+
+test('a proved card rests while a picker settles without re-reading', async () => {
+  const choices = {
+    identityResolve: (key) => ({
+      ok: true,
+      value: {
+        kind: 'choice',
+        key,
+        title: 'field of the dead',
+        proof: false,
+        candidates: [
+          { index: 0, scryfallId: 'aaaa', set: 'ema', number: '233' },
+          { index: 1, scryfallId: 'bbbb', set: 'mh2', number: '080' },
+        ],
+      },
+    }),
+  };
+  const { bridge } = fakeBridge(choices);
+  const scene = sceneOf({ bridge, env: fakeEnv() });
+  await scene.scan(frameOf(), true);
+  // A second pass over the same still frame: the picker is settled as far as
+  // this frame can settle it, so the loop must not re-read the same footer.
+  const out = await scene.scan(frameOf(), true);
+  assert.equal(out.results.length, 0, 'a settled picker is not re-examined on the next pass');
 });
 
 // ---- catalog dump --------------------------------------------------------

@@ -265,6 +265,10 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       if (!sampled.ok) return fail('sample', sampled);
       const strips = sampled.value.strips;
       const kindOf = new Map(planRegion.requests.map((r) => [r.stripId, r.kind]));
+      // The sampler's own account of each band: an out-of-bounds strip is
+      // reported, never clamped, and a layout whose footer is not the card's
+      // own needs this fraction before a read from it is evidence.
+      const visibleOf = new Map(strips.map((st) => [st.stripId, st.visible]));
 
       // 2c. Recognize: the validated ONNX JS path over A's strips.
       const recStrips = [];
@@ -273,7 +277,14 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         const rgb = bridge.stripRgb(strip.index);
         if (!rgb) return { ok: false, error: `rust strip failed: internal:strip-buffer` };
         trace.copies.rgbOut += rgb.byteLength;
-        recStrips.push({ data: rgb, w: strip.width, h: strip.height, stripId: strip.stripId, kind: kindOf.get(strip.stripId) });
+        recStrips.push({
+          data: rgb,
+          w: strip.width,
+          h: strip.height,
+          stripId: strip.stripId,
+          kind: kindOf.get(strip.stripId),
+          visible: visibleOf.get(strip.stripId),
+        });
       }
       const decoded = [];
       if (recStrips.length) {
@@ -305,7 +316,12 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             ),
           );
           if (!d.ok) return fail('decode', d);
-          decoded.push({ ...d.value, stripId: recStrips[i].stripId, kind: recStrips[i].kind });
+          decoded.push({
+            ...d.value,
+            stripId: recStrips[i].stripId,
+            kind: recStrips[i].kind,
+            visible: recStrips[i].visible,
+          });
         }
       }
       bridge.releaseStrips();
@@ -316,7 +332,16 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           bridge.identityResolve(
             key,
             layout,
-            decoded.map((d) => ({ kind: d.kind, text: d.text, confidence: d.confidence })),
+            // Every read names the band it was read from and how much of that
+            // band the sampler saw, so the engine can refuse a strip it never
+            // asked for instead of counting positional luck as evidence.
+            decoded.map((d) => ({
+              kind: d.kind,
+              text: d.text,
+              confidence: d.confidence,
+              stripId: d.stripId,
+              visible: d.visible,
+            })),
           ),
         ),
       );
@@ -342,11 +367,28 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         };
       } else if (answer.kind === 'retry') {
         result = { ok: false, number: 1, retry: true, error: answer.reason };
+      } else if (answer.kind === 'choice') {
+        // A picker, not a proof: the title agreed, the footer did not name one
+        // printing. The tray offers the title's printings as labeled
+        // alternatives and the camera crop stays on screen; nothing here
+        // preselects one and no finish is claimed.
+        result = {
+          ok: false,
+          number: 1,
+          retry: false,
+          error: 'exact printing not resolved',
+          title: answer.title,
+          sheet_like: true,
+          title_choices: answer.candidates.map((c) => ({ scryfallId: c.scryfallId, set: c.set, num: c.number })),
+          choices: answer.candidates.map((c) => ({ scryfallId: c.scryfallId, set: c.set, num: c.number })),
+          alts: answer.candidates.length,
+          via: 'rust title picker',
+        };
       } else if (answer.kind === 'miss') {
-        result = { ok: false, number: 1, retry: false, error: answer.reason };
+        result = { ok: false, number: 1, retry: false, error: answer.reason, title: answer.title ?? null };
       } else {
-        // This build's proof never returns a choice; surface any future
-        // decision shape honestly instead of guessing at it.
+        // Every decision shape the contract names is handled above; anything
+        // else is surfaced honestly instead of being guessed at.
         result = { ok: false, number: 1, retry: false, error: `unexpected decision ${answer.kind}` };
       }
       trace.decisions.push({
@@ -358,9 +400,13 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         layout,
         rotation: oriented.rotation,
         kind: answer.kind,
+        // Whether the engine called this a proof. A picker is never one.
+        proof: answer.proof === true,
         ...(answer.kind === 'exact'
           ? { title: answer.printing.title, printing: answer.printing }
-          : { reason: answer.reason }),
+          : answer.kind === 'choice'
+            ? { title: answer.title, candidates: answer.candidates.length, reason: answer.reason }
+            : { reason: answer.reason }),
       });
 
       const titleReads = decoded.filter((d) => d.kind === 'title');
@@ -377,9 +423,13 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       track.attempts = attempt;
       const hit = answer.kind === 'exact';
       track.known = hit;
+      const chose = answer.kind === 'choice';
       track.probe = !hit || (!result.ok && layout !== 'stack' && oriented.rotation === 0);
       track.opposite = !hit && !opposite && layout === 'standard';
-      track.due = clock.now() + (hit ? 5000 : track.opposite ? 0 : Math.min(1500, 200 * track.attempts));
+      // A proved card rests; a picker is settled as far as this frame can
+      // settle it, so the loop moves on instead of re-reading the same footer;
+      // only a retry (incomplete evidence) is worth another pass.
+      track.due = clock.now() + (hit || chose ? 5000 : track.opposite ? 0 : Math.min(1500, 200 * track.attempts));
       const c = candidates.find((c) => c.number === number);
       c.quad = oriented.quad.map((p) => [p.x, p.y]);
       results.set(number, {
@@ -387,7 +437,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         number,
         title_raw: titleReads.map((r) => [r.text, r.confidence, 1]),
         footer_ocr: footerReads.map((r) => r.text),
-        ...(result.choices ? { trayPixels: trayPixels(frame, oriented.quad) } : null),
+        // A bounded, oriented preview of the owning card for every unresolved
+        // row: the picker shows what was actually seen, never a guess.
+        ...(result.ok ? null : { trayPixels: trayPixels(frame, oriented.quad) }),
       });
       return null;
     }

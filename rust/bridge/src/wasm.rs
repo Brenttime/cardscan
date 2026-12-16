@@ -95,7 +95,11 @@ pub fn vision_locate(
     stride_bytes: u32,
     mode: &str,
 ) -> JsValue {
-    let ids = (exact_u64(epoch), exact_u64(frame_id), exact_u64(captured_ms));
+    let ids = (
+        exact_u64(epoch),
+        exact_u64(frame_id),
+        exact_u64(captured_ms),
+    );
     let (epoch, frame_id, captured_ms) = match ids {
         (Some(epoch), Some(frame_id), Some(captured_ms)) => (epoch, frame_id, captured_ms),
         _ => {
@@ -205,7 +209,9 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
         }
     };
     let outcome = serde_json::from_str::<Vec<PlanRegion>>(regions_json)
-        .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("plan input: {err}")))
+        .map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("plan input: {err}"))
+        })
         .and_then(|regions| {
             ENGINE.with(|engine| {
                 let engine = borrow_engine(&engine)?;
@@ -240,10 +246,9 @@ pub fn identity_decode(
         // exactly the alphabet the model emitted. Null falls back to the
         // dictionary loaded with `identity_load`.
         let charset: Option<Vec<String>> = match charset_json.as_deref() {
-            Some(json) => Some(
-                serde_json::from_str(json)
-                    .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("charset: {err}")))?,
-            ),
+            Some(json) => Some(serde_json::from_str(json).map_err(|err| {
+                EngineError::with_key(OutcomeCode::InvalidInput, format!("charset: {err}"))
+            })?),
             None => None,
         };
         ENGINE.with(|engine| {
@@ -262,10 +267,12 @@ pub fn identity_decode(
 #[must_use]
 pub fn identity_resolve(key_json: &str, layout: &str, reads_json: &str) -> String {
     let outcome = (|| -> Result<serde_json::Value, EngineError> {
-        let key: KeyJson = serde_json::from_str(key_json)
-            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("key: {err}")))?;
-        let reads: Vec<ReadJson> = serde_json::from_str(reads_json)
-            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("reads: {err}")))?;
+        let key: KeyJson = serde_json::from_str(key_json).map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("key: {err}"))
+        })?;
+        let reads: Vec<ReadJson> = serde_json::from_str(reads_json).map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("reads: {err}"))
+        })?;
         ENGINE.with(|engine| {
             let engine = borrow_engine(&engine)?;
             engine.resolve(&key, layout, &reads)
@@ -302,8 +309,9 @@ fn borrow_engine(engine: &RefCell<Engine>) -> Result<std::cell::Ref<'_, Engine>,
 
 /// Parse a JSON array of sample requests, naming the failure in the key.
 fn parse_requests(requests_json: &str) -> Result<Vec<SampleReqJson>, EngineError> {
-    serde_json::from_str(requests_json)
-        .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("sample input: {err}")))
+    serde_json::from_str(requests_json).map_err(|err| {
+        EngineError::with_key(OutcomeCode::InvalidInput, format!("sample input: {err}"))
+    })
 }
 
 /// A finite, non-negative whole f64 within exact u64 range.

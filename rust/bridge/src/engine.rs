@@ -25,13 +25,12 @@
 use cardscan_identity::decode::{self, DecodedLine};
 use cardscan_identity::index::Catalog;
 use cardscan_identity::layout::{self, Layout, StripKind};
-use cardscan_identity::proof::{self, Decision, Evidence};
+use cardscan_identity::proof::{self, Decision, Evidence, StripRef};
+use cardscan_identity::title;
 use cardscan_vision::codec;
 use cardscan_vision::frame::{FrameMeta as VisionFrameMeta, FrameView, PixelFormat};
 use cardscan_vision::regions::{RegionDetector, ScanMode};
-use cardscan_vision::sample::{
-    sample_strips, RegionKey, SampleRequest, Strip, StripTreatment,
-};
+use cardscan_vision::sample::{sample_strips, RegionKey, SampleRequest, Strip, StripTreatment};
 use cardscan_vision::tracks::{Association, RegionTracker};
 use cardscan_vision::{CapturedMs, Epoch, FrameId};
 use serde::Deserialize;
@@ -71,18 +70,40 @@ pub struct KeyJson {
 }
 
 impl KeyJson {
-    /// The key as an evidence region string: every component named, so two
-    /// strips can never borrow each other's identity across boundaries.
+    /// The region half of the engine's evidence key.
+    ///
+    /// Every component that says *which physical place* this is - epoch,
+    /// region and track - is named, so two strips can never borrow each
+    /// other's identity across boundaries. The frame and the attempt live in
+    /// [`Self::frame_string`] and in the [`StripRef`] the proof is built
+    /// from; together the six fields are the complete outstanding-request
+    /// key, and a proof that sees only part of it is refused.
     fn region_string(&self) -> String {
-        format!(
-            "e{}.f{}.r{}.t{}.g{}.a{}",
-            self.epoch, self.frame_id, self.region_id, self.track_id, self.generation, self.attempt
-        )
+        format!("e{}r{}t{}", self.epoch, self.region_id, self.track_id)
     }
 
-    /// The key as an evidence frame string.
+    /// The frame half of the engine's evidence key: epoch and frame.
     fn frame_string(&self) -> String {
-        format!("e{}.f{}", self.epoch, self.frame_id)
+        format!("e{}f{}", self.epoch, self.frame_id)
+    }
+
+    /// The engine's [`StripRef`] for one read of this request.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_input` when the host invented a band identifier the plan did
+    /// not emit; the key names the strip.
+    fn strip_ref(&self, strip: &str) -> Result<StripRef, EngineError> {
+        StripRef::try_new(
+            &self.region_string(),
+            &self.frame_string(),
+            self.generation,
+            self.attempt,
+            strip,
+        )
+        .map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("strip {strip}: {err}"))
+        })
     }
 }
 
@@ -128,6 +149,12 @@ pub struct SampleReqJson {
 }
 
 /// One decoded read handed to `resolve`.
+///
+/// A read is not evidence on its own: it names the band it was read from
+/// (`stripId`, echoed verbatim from the plan) and, when the host has one, how
+/// much of that band the sampler confirmed was visible. Two reads of one band
+/// are one piece of evidence, and a band the plan never asked for is not a
+/// piece of evidence at all.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadJson {
@@ -137,6 +164,11 @@ pub struct ReadJson {
     text: String,
     /// Decoder confidence.
     confidence: f32,
+    /// The planned band identifier this read came from.
+    strip_id: String,
+    /// Fraction of the band the sampler confirmed visible, when reported.
+    #[serde(default)]
+    visible: Option<f32>,
 }
 
 /// The engine state described in the module docs.
@@ -181,10 +213,12 @@ impl Engine {
     /// `invalid_input` (key `catalog` / `charset`) when either input is
     /// malformed; the underlying message names the failed requirement.
     pub fn load(&mut self, dump: &str, dictionary: &str) -> Result<Value, EngineError> {
-        let catalog = Catalog::parse(dump)
-            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("catalog: {err}")))?;
-        let charset = decode::build_charset(dictionary)
-            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("charset: {err}")))?;
+        let catalog = Catalog::parse(dump).map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("catalog: {err}"))
+        })?;
+        let charset = decode::build_charset(dictionary).map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("charset: {err}"))
+        })?;
         let printings = catalog.printings().len();
         let names = catalog.names().len();
         let classes = charset.len();
@@ -354,10 +388,22 @@ impl Engine {
                         attempt: request.key.attempt,
                     },
                     quad: [
-                        cardscan_vision::geometry::Point { x: request.quad[0].x, y: request.quad[0].y },
-                        cardscan_vision::geometry::Point { x: request.quad[1].x, y: request.quad[1].y },
-                        cardscan_vision::geometry::Point { x: request.quad[2].x, y: request.quad[2].y },
-                        cardscan_vision::geometry::Point { x: request.quad[3].x, y: request.quad[3].y },
+                        cardscan_vision::geometry::Point {
+                            x: request.quad[0].x,
+                            y: request.quad[0].y,
+                        },
+                        cardscan_vision::geometry::Point {
+                            x: request.quad[1].x,
+                            y: request.quad[1].y,
+                        },
+                        cardscan_vision::geometry::Point {
+                            x: request.quad[2].x,
+                            y: request.quad[2].y,
+                        },
+                        cardscan_vision::geometry::Point {
+                            x: request.quad[3].x,
+                            y: request.quad[3].y,
+                        },
                     ],
                     rect: request.rect,
                     treatment: match request.treatment.as_str() {
@@ -389,6 +435,15 @@ impl Engine {
                     "width": strip.width,
                     "height": strip.height,
                     "valid": strip.valid,
+                    // How much of the band the sampler actually saw: 1.0 when
+                    // every sampled pixel landed in the frame, otherwise the
+                    // in-bounds mask's own fraction. A layout whose footer is
+                    // not the card's own (a rail sliver, an inset) needs this
+                    // before a read from it is evidence, and the sampler is the
+                    // only place that can report it. It says nothing about
+                    // occlusion inside the frame - that is the layout's own
+                    // business, not a claim this bridge makes.
+                    "visible": visible_fraction(strip),
                 })
             })
             .collect();
@@ -447,15 +502,19 @@ impl Engine {
     ///
     /// `unsupported` before `load`; `invalid_input` for an unknown layout, a
     /// malformed read or evidence B rejects; the key names the region.
-    pub fn resolve(&self, key: &KeyJson, layout: &str, reads: &[ReadJson]) -> Result<Value, EngineError> {
+    pub fn resolve(
+        &self,
+        key: &KeyJson,
+        layout: &str,
+        reads: &[ReadJson],
+    ) -> Result<Value, EngineError> {
         let catalog = self
             .catalog
             .as_ref()
             .ok_or_else(|| EngineError::with_key(OutcomeCode::Unsupported, "catalog"))?;
-        let layout = Layout::from_name(layout)
-            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("layout {layout}: {err}")))?;
-        let region = key.region_string();
-        let frame = key.frame_string();
+        let layout = Layout::from_name(layout).map_err(|err| {
+            EngineError::with_key(OutcomeCode::InvalidInput, format!("layout {layout}: {err}"))
+        })?;
         let evidence = reads
             .iter()
             .map(|read| {
@@ -470,12 +529,32 @@ impl Engine {
                         ))
                     }
                 };
-                Evidence::new(&region, &frame, kind, &read.text, read.confidence)
-                    .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("evidence: {err}")))
+                // The read must name the band it was read from. A strip the
+                // plan never requested is not evidence, so an invented
+                // identifier is refused here rather than argued into a proof.
+                let source = key.strip_ref(&read.strip_id)?;
+                Evidence::with_visibility(source, kind, &read.text, read.confidence, read.visible)
+                    .map_err(|err| {
+                        EngineError::with_key(OutcomeCode::InvalidInput, format!("evidence: {err}"))
+                    })
             })
             .collect::<Result<Vec<_>, EngineError>>()?;
         let decision = proof::resolve(catalog, layout, &evidence);
-        Ok(decision_json(catalog, key, &decision))
+        let mut out = decision_json(catalog, key, &decision);
+        out["layout"] = json!(layout.name());
+        // A picker is not a proof. When the proof stopped short of an exact,
+        // B's own gate decides whether the two agreeing title reads may offer
+        // the user the title's printings as labeled alternatives; the bridge
+        // adds no threshold, no title rule and no candidate of its own, and
+        // the answer still carries the full key and an unknown finish.
+        if !matches!(decision, Decision::Exact(_))
+            && proof::EvidenceSet::try_new(layout, &evidence).is_ok()
+        {
+            if let Some(choice) = offered_choice(catalog, key, layout.name(), &evidence) {
+                out = choice;
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -489,14 +568,34 @@ fn strip_kind_name(kind: StripKind) -> &'static str {
     kind.name()
 }
 
+/// The fraction of a sampled strip that landed inside the source frame.
+///
+/// A fully in-bounds strip is 1.0; a clipped one reports its own mask, so a
+/// band that ran off the card can never be mistaken for a complete read.
+fn visible_fraction(strip: &cardscan_vision::sample::Strip) -> f64 {
+    if strip.valid {
+        return 1.0;
+    }
+    let total = strip.in_bounds.len();
+    if total == 0 {
+        return 0.0;
+    }
+    let inside = strip.in_bounds.iter().filter(|pixel| **pixel != 0).count();
+    f64::from(u32::try_from(inside).unwrap_or(0))
+        / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
 fn decision_json(catalog: &Catalog, key: &KeyJson, decision: &Decision) -> Value {
     let mut out = json!({
         "kind": decision.kind(),
         "key": key,
+        "reasonText": decision.reason_text(),
         // Finish is never inferred by this build; the field stays unknown so
         // no caller can read an answer into it.
         "finish": "unknown",
         "finishSource": "unknown",
+        // Only an Exact is a proof. A picker, a retry and a miss all say so.
+        "proof": matches!(decision, Decision::Exact(_)),
     });
     match decision {
         Decision::Exact(printing) => {
@@ -507,25 +606,82 @@ fn decision_json(catalog: &Catalog, key: &KeyJson, decision: &Decision) -> Value
                 "title": printing.title(),
             });
         }
-        Decision::Choice { title, candidates, reason } => {
+        Decision::Choice {
+            title,
+            candidates,
+            reason,
+        } => {
             out["title"] = json!(title);
             out["reason"] = json!(reason.0);
-            out["candidates"] = json!(candidates.iter().map(|index| {
-                catalog
-                    .printing(*index)
-                    .map_or(Value::Null, |printing| json!({
-                        "index": index,
-                        "scryfallId": printing.scryfall_id,
-                        "set": printing.set,
-                        "number": printing.number,
-                    }))
-            }).collect::<Vec<_>>());
+            out["candidates"] = json!(candidates
+                .iter()
+                .map(|index| {
+                    catalog.printing(*index).map_or(Value::Null, |printing| {
+                        json!({
+                            "index": index,
+                            "scryfallId": printing.scryfall_id,
+                            "set": printing.set,
+                            "number": printing.number,
+                        })
+                    })
+                })
+                .collect::<Vec<_>>());
         }
         Decision::Retry { reason } | Decision::Miss { reason } => {
             out["reason"] = json!(reason.0);
         }
     }
     out
+}
+
+/// B's picker gate applied to one region's reads.
+///
+/// `Some` only when the proof produced no exact and B's own
+/// [`title::may_offer_choice`] accepts the title reads: two agreeing reads, a
+/// canonical unexcluded title that is not the start of a longer one, and a
+/// printing pool small enough to be a real choice. The candidates come from
+/// the catalog's own title index; nothing here narrows or ranks them.
+fn offered_choice(
+    catalog: &Catalog,
+    key: &KeyJson,
+    layout: &str,
+    evidence: &[Evidence],
+) -> Option<Value> {
+    let reads: Vec<cardscan_identity::text::NameMatch> = evidence
+        .iter()
+        .filter(|strip| strip.kind == StripKind::Title)
+        .map(|strip| cardscan_identity::text::find_card_by_ocr(catalog, &strip.text))
+        .collect();
+    let title = title::may_offer_choice(catalog, &reads)?;
+    let candidates: Vec<Value> = catalog
+        .by_title(&title)
+        .iter()
+        .filter_map(|index| {
+            let printing = catalog.printing(usize::try_from(*index).ok()?)?;
+            Some(json!({
+                "index": index,
+                "scryfallId": printing.scryfall_id,
+                "set": printing.set,
+                "number": printing.number,
+            }))
+        })
+        .collect();
+    if candidates.len() < 2 {
+        // One printing under a title is not a choice; the proof owns that case.
+        return None;
+    }
+    Some(json!({
+        "kind": "choice",
+        "key": key,
+        "title": title,
+        "layout": layout,
+        "reason": "the footer does not name exactly one printing",
+        "candidates": candidates,
+        // A picker is never a finish claim, and never a proof.
+        "finish": "unknown",
+        "finishSource": "unknown",
+        "proof": false,
+    }))
 }
 
 #[cfg(test)]
@@ -550,6 +706,14 @@ mod tests {
 
     const DUMP: &str = "v\t1\nname\tclear skies\nname\tclear skies (foils)\ncanon\t1\tclear skies\nset\tabc\nprinting\t11111111-1111-1111-1111-111111111111\tabc\t1\t20040701\t0\nprinting\t22222222-2222-2222-2222-222222222222\tabc\t1\t20040701\t1\ntitle\tclear skies\t0,1\n";
 
+    /// Two printings on one physical footer under a title that is not the
+    /// start of a longer one: the footer cannot name one printing, so the
+    /// honest answer is a picker over the title's printings.
+    const SHARED: &str = "v\t1\nname\tmorbid opportunist\nset\tle\nprinting\t11111111-1111-1111-1111-111111111111\tle\t233\t19990601\t0\nprinting\t22222222-2222-2222-2222-222222222222\tle\t233\t19990601\t1\ntitle\tmorbid opportunist\t0,1\n";
+
+    /// One printing with its own footer: the only shape an exact may come from.
+    const UNIQUE: &str = "v\t1\nname\tmorbid opportunist\nset\tle\nprinting\t11111111-1111-1111-1111-111111111111\tle\t233\t19990601\t0\ntitle\tmorbid opportunist\t0\n";
+
     fn dictionary() -> &'static str {
         "a\nb\nc\n"
     }
@@ -567,7 +731,9 @@ mod tests {
     #[test]
     fn load_rejects_a_malformed_dump_with_a_key() {
         let mut engine = Engine::new();
-        let err = engine.load("not a dump", dictionary()).expect_err("rejected");
+        let err = engine
+            .load("not a dump", dictionary())
+            .expect_err("rejected");
         assert_eq!(err.code, OutcomeCode::InvalidInput);
         assert!(err.key.expect("key").starts_with("catalog:"));
     }
@@ -688,7 +854,14 @@ mod tests {
 
         let err = engine
             .resolve(
-                &KeyJson { epoch: 1, frame_id: 1, region_id: 1, track_id: 1, generation: 0, attempt: 1 },
+                &KeyJson {
+                    epoch: 1,
+                    frame_id: 1,
+                    region_id: 1,
+                    track_id: 1,
+                    generation: 0,
+                    attempt: 1,
+                },
                 "paper",
                 &[],
             )
@@ -708,31 +881,136 @@ mod tests {
         // dictionary: the TopK-patched recognizer emits exactly this shape.
         let compacted: Vec<String> = ["", "z"].iter().map(|s| (*s).to_owned()).collect();
         let logits = vec![0.0f32, 0.8];
-        let value = engine.decode(&logits, 1, 2, 0, Some(&compacted)).expect("override");
+        let value = engine
+            .decode(&logits, 1, 2, 0, Some(&compacted))
+            .expect("override");
         assert_eq!(value["text"], "z");
     }
 
-    #[test]
-    fn resolve_proves_the_minimal_dump_when_evidence_is_complete() {
-        let mut engine = Engine::new();
-        engine.load(DUMP, dictionary()).expect("load");
-        let key = KeyJson { epoch: 1, frame_id: 1, region_id: 2, track_id: 3, generation: 0, attempt: 1 };
-        let reads: Vec<ReadJson> = serde_json::from_value(json!([
-            {"kind": "title", "text": "clear skies", "confidence": 0.95},
-            {"kind": "title", "text": "clear skies", "confidence": 0.95},
-            {"kind": "set", "text": "abc", "confidence": 0.95},
-            {"kind": "set", "text": "abc", "confidence": 0.95},
-            {"kind": "collector", "text": "1", "confidence": 0.95},
-            {"kind": "collector", "text": "1", "confidence": 0.95}
+    /// The six bands the plan asks for, addressed by their planned ids.
+    fn reads_for(region: &KeyJson, title: &str, set: &str, collector: &str) -> Vec<ReadJson> {
+        let area = region.region_string();
+        serde_json::from_value(json!([
+            {"kind": "title", "text": title, "confidence": 0.95, "stripId": format!("{area}:title:0")},
+            {"kind": "title", "text": title, "confidence": 0.95, "stripId": format!("{area}:title:1")},
+            {"kind": "set", "text": set, "confidence": 0.95, "stripId": format!("{area}:footer:0")},
+            {"kind": "set", "text": set, "confidence": 0.95, "stripId": format!("{area}:footer:1")},
+            {"kind": "collector", "text": collector, "confidence": 0.95, "stripId": format!("{area}:footer:2")},
+            {"kind": "collector", "text": collector, "confidence": 0.95, "stripId": format!("{area}:footer:3")}
         ]))
-        .expect("reads");
-        let value = engine.resolve(&key, "paper", &reads).expect("resolve");
-        // The decision shape is always present; which branch it takes is B's
-        // proven territory, but the key and the unknown finish must echo.
-        assert!(value["kind"].is_string());
+        .expect("reads")
+    }
+
+    fn key() -> KeyJson {
+        KeyJson {
+            epoch: 1,
+            frame_id: 1,
+            region_id: 2,
+            track_id: 3,
+            generation: 0,
+            attempt: 1,
+        }
+    }
+
+    #[test]
+    fn a_shared_footer_offers_a_choice_and_never_an_exact() {
+        // Two printings share one physical footer, so the footer cannot name
+        // one printing: the honest answer is a picker over the title's
+        // printings, never an exact and never a finish claim.
+        let mut engine = Engine::new();
+        engine.load(SHARED, dictionary()).expect("load");
+        let value = engine
+            .resolve(
+                &key(),
+                "paper",
+                &reads_for(&key(), "morbid opportunist", "le", "233"),
+            )
+            .expect("resolve");
+        assert_eq!(value["kind"], "choice", "{value}");
+        assert_eq!(value["title"], "morbid opportunist");
+        assert_eq!(value["candidates"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["proof"], false);
         assert_eq!(value["key"]["regionId"], 2);
+        assert_eq!(value["key"]["trackId"], 3);
         assert_eq!(value["finish"], "unknown");
         assert_eq!(value["finishSource"], "unknown");
+    }
+
+    #[test]
+    fn a_unique_footer_proves_one_printing_and_nothing_else() {
+        let mut engine = Engine::new();
+        engine.load(UNIQUE, dictionary()).expect("load");
+        let value = engine
+            .resolve(
+                &key(),
+                "paper",
+                &reads_for(&key(), "morbid opportunist", "le", "233"),
+            )
+            .expect("resolve");
+        assert_eq!(value["kind"], "exact", "{value}");
+        assert_eq!(value["proof"], true);
+        assert_eq!(
+            value["printing"]["scryfallId"],
+            "11111111-1111-1111-1111-111111111111"
+        );
+        assert_eq!(value["printing"]["set"], "le");
+        assert_eq!(value["printing"]["collector"], "233");
+        assert_eq!(value["finish"], "unknown");
+    }
+
+    #[test]
+    fn a_strip_the_plan_never_asked_for_never_proves_anything() {
+        let mut engine = Engine::new();
+        engine.load(SHARED, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), "morbid opportunist", "le", "233");
+        // Another region's band id: the same pixels read somewhere else are
+        // not this request's evidence, and the engine says so rather than
+        // quietly accepting a batch it cannot attribute.
+        reads[0].strip_id = "e9r9t9:title:0".to_owned();
+        let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
+        assert_eq!(value["kind"], "miss", "{value}");
+        assert_eq!(value["proof"], false);
+        assert_eq!(value["reason"], "a strip is not one this layout requests");
+        assert!(
+            value.get("candidates").is_none(),
+            "a refused strip proves no picker"
+        );
+    }
+
+    #[test]
+    fn a_missing_band_retries_instead_of_proving() {
+        let mut engine = Engine::new();
+        engine.load(UNIQUE, dictionary()).expect("load");
+        // One band the sampler could not cut: an incomplete batch is a retry,
+        // never a thinner proof.
+        let reads: Vec<_> = reads_for(&key(), "morbid opportunist", "le", "233")
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 4)
+            .map(|(_, read)| read)
+            .collect();
+        let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
+        assert_eq!(value["kind"], "retry", "{value}");
+        assert_eq!(value["proof"], false);
+    }
+
+    #[test]
+    fn a_rail_footer_the_sampler_did_not_confirm_retries() {
+        // A stack's footer is a sliver, not the card's own line: without the
+        // sampler's confirmation of how much of it was visible, the read is a
+        // retry rather than a proof.
+        let mut engine = Engine::new();
+        engine.load(DUMP, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), "clear skies", "abc", "1");
+        for read in &mut reads[2..] {
+            read.visible = Some(0.5);
+        }
+        let value = engine.resolve(&key(), "stack", &reads).expect("resolve");
+        assert_ne!(value["kind"], "exact", "{value}");
+        assert!(
+            value["kind"] == "retry" || value["kind"] == "choice",
+            "{value}"
+        );
     }
 
     #[test]
@@ -742,7 +1020,14 @@ mod tests {
         engine.reset();
         let value = engine
             .resolve(
-                &KeyJson { epoch: 1, frame_id: 1, region_id: 1, track_id: 1, generation: 0, attempt: 1 },
+                &KeyJson {
+                    epoch: 1,
+                    frame_id: 1,
+                    region_id: 1,
+                    track_id: 1,
+                    generation: 0,
+                    attempt: 1,
+                },
                 "paper",
                 &[],
             )
