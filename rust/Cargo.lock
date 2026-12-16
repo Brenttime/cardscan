@@ -105,10 +105,6 @@ dependencies = [
 [[package]]
 name = "cardscan-identity"
 version = "0.1.0"
-dependencies = [
- "cardscan-bridge",
- "serde_json",
-]
 
 [[package]]
 name = "cardscan-lab"

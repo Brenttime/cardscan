@@ -202,8 +202,11 @@ fn trace(level: &Level, vertical: bool, reverse: bool) -> Vec<Line> {
         let mut k = (row as usize) * dy + dx;
         for x in 1..n as i32 - 1 {
             let g = pixels[k + dx] as i32 - pixels[k - dx] as i32;
-            peaks[x as usize - 1] =
-                if b.abs() >= 12 && b.abs() >= a.abs() && b.abs() > g.abs() { b } else { 0 };
+            peaks[x as usize - 1] = if b.abs() >= 12 && b.abs() >= a.abs() && b.abs() > g.abs() {
+                b
+            } else {
+                0
+            };
             a = b;
             b = g;
             k += dx;
@@ -286,7 +289,11 @@ fn inspect(level: &Level) -> Vec<Line> {
     lines.extend(trace(level, false, false));
     lines.extend(trace(level, true, true));
     lines.extend(trace(level, false, true));
-    lines.sort_by(|a, b| b.length.partial_cmp(&a.length).unwrap_or(std::cmp::Ordering::Equal));
+    lines.sort_by(|a, b| {
+        b.length
+            .partial_cmp(&a.length)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     lines
 }
 
@@ -380,12 +387,7 @@ fn faces(level: &Level, lines: &[Line]) -> Vec<(QuadF64, f64)> {
                 }
                 let fit = support(l, a.0, b.0);
                 if fit > 0.56 {
-                    edges.push(Edge {
-                        a,
-                        b,
-                        l: hi,
-                        fit,
-                    });
+                    edges.push(Edge { a, b, l: hi, fit });
                 }
             }
             // For a given pair of sides, nearby double borders do not need to
@@ -600,6 +602,8 @@ impl RegionDetector {
 /// the `parity-dump` feature so normal and WASM builds stay lean.
 #[cfg(feature = "parity-dump")]
 pub mod parity {
+    use std::fmt::Write as _;
+
     use super::Line;
     use crate::frame::FrameView;
 
@@ -611,14 +615,22 @@ pub mod parity {
         /// Reduce, trace (all four directions), inspect and select, dumped as
         /// JSON. Pyramid pixels are exact `u8`; float values print with Rust's
         /// shortest round-trip representation so a float64 match is visible.
+        ///
+        /// # Panics
+        ///
+        /// Never: every fragment is formatted straight into a `String`, whose
+        /// formatter has no failure mode.
         #[must_use]
         pub fn json(frame: &FrameView<'_>) -> String {
             let level = super::reduce(frame);
             let mut out = String::new();
-            out.push_str(&format!(
+            // Formatting into a `String` is infallible; the discarded result is
+            // the formatter's error channel, not a pixel value.
+            let _ = write!(
+                out,
                 "{{\"step\":{},\"w\":{},\"h\":{},\"pixels\":[",
                 level.step, level.w, level.h
-            ));
+            );
             for (i, p) in level.pixels.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
@@ -633,7 +645,7 @@ pub mod parity {
                 ("hr", false, true),
             ] {
                 let lines = super::trace(&level, vertical, reverse);
-                out.push_str(&format!("\"{name}\":["));
+                let _ = write!(out, "\"{name}\":[");
                 for (i, l) in lines.iter().enumerate() {
                     if i > 0 {
                         out.push(',');
@@ -651,7 +663,8 @@ pub mod parity {
                         if i > 0 {
                             out.push(',');
                         }
-                        out.push_str(&format!(
+                        let _ = write!(
+                            out,
                             "{{\"score\":{},\"rotated\":{},\"bounds\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}},\"quad\":[",
                             s.score,
                             s.rotated,
@@ -659,20 +672,19 @@ pub mod parity {
                             s.bounds.1,
                             s.bounds.2,
                             s.bounds.3,
-                        ));
+                        );
                         for (j, p) in s.quad.iter().enumerate() {
                             if j > 0 {
                                 out.push(',');
                             }
-                            out.push_str(&format!(
-                                "{{\"x\":{},\"y\":{}}}",
-                                p[0], p[1]
-                            ));
+                            let _ = write!(out, "{{\"x\":{},\"y\":{}}}", p[0], p[1]);
                         }
                         out.push_str("]}");
                     }
                 }
-                Err(e) => out.push_str(&format!("\"error\":\"{e}\"")),
+                Err(e) => {
+                    let _ = write!(out, "\"error\":\"{e}\"");
+                }
             }
             out.push_str("]}");
             out
@@ -682,12 +694,7 @@ pub mod parity {
     fn line_json(l: &Line) -> String {
         format!(
             "{{\"start\":{},\"end\":{},\"s\":{},\"b\":{},\"length\":{},\"vertical\":{}}}",
-            l.start,
-            l.end,
-            l.s,
-            l.b,
-            l.length,
-            l.vertical
+            l.start, l.end, l.s, l.b, l.length, l.vertical
         )
     }
 }

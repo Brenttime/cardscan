@@ -15,7 +15,7 @@
 //! ```text
 //! CARDSCAN_IDENTITY_DUMP=<catalog dump> \
 //! CARDSCAN_B2_EVIDENCE=<recorded-evidence dir> \
-//!     cargo test --manifest-path rust/identity/Cargo.toml --test bridge-recorded
+//!     cargo test --manifest-path rust/bridge/Cargo.toml --test bridge_recorded
 //! ```
 
 use cardscan_bridge::engine::{Engine, KeyJson, ReadJson};
@@ -57,7 +57,7 @@ struct Row {
 /// One region, keyed the way the bridge keys it: the full outstanding
 /// request, the region string the band ids carry, and the region's recorded
 /// rows in recorded order.
-struct Region {
+struct RecordedRegion {
     key: KeyJson,
     region_id: u32,
     generation: u64,
@@ -117,7 +117,7 @@ fn rows() -> Vec<Row> {
 /// band of the region is rewritten onto that one key so the batch is exactly
 /// the evidence the scene captured: one region, one frame, one generation,
 /// one attempt.
-fn region_of(rows: &[Row], name: &str) -> Region {
+fn region_of(rows: &[Row], name: &str) -> RecordedRegion {
     let group: Vec<&Row> = rows.iter().filter(|row| row.region == name).collect();
     assert_eq!(group.len(), 6, "{name} has the plan's six bands");
     assert!(
@@ -163,7 +163,7 @@ fn region_of(rows: &[Row], name: &str) -> Region {
             .expect("read")
         })
         .collect();
-    Region {
+    RecordedRegion {
         key,
         region_id,
         generation: first.generation,
@@ -440,7 +440,7 @@ fn area_of(name: &str) -> String {
 }
 
 /// Resolves mutated JSON reads through the real bridge.
-fn resolve_values(engine: &Engine, region: &Region, reads: Vec<Value>) -> Value {
+fn resolve_values(engine: &Engine, region: &RecordedRegion, reads: Vec<Value>) -> Value {
     let reads: Vec<ReadJson> = serde_json::from_value(Value::Array(reads)).expect("reads");
     engine
         .resolve(&region.key, "paper", &reads)

@@ -14,8 +14,8 @@
 //!
 //! The two entry points mirror the frozen callable boundary:
 //!
-//! * [`locate`] — `locate(frame, mode) -> Outcome<Regions>`
-//! * [`sample`] — `sample(frame, requests) -> Outcome<Strips>`
+//! * [`locate`](fn@locate) — `locate(frame, mode) -> Outcome<Regions>`
+//! * [`sample`](fn@sample) — `sample(frame, requests) -> Outcome<Strips>`
 //!
 //! Every call returns an [`Outcome`]: either `{ ok: true, value }` or
 //! `{ ok: false, code, key }` where `code` is one of the [`EngineErrorCode`]
@@ -173,9 +173,9 @@ impl From<frame::FrameError> for EngineError {
 /// # Errors
 ///
 /// [`EngineErrorCode::InvalidInput`] when the frame metadata is inconsistent
-/// (bad dimensions, stride, format or pixel length); [`Internal`] otherwise
-/// (the detector is total on a valid frame, so this is reserved for future
-/// fallible stages).
+/// (bad dimensions, stride, format or pixel length);
+/// [`EngineErrorCode::Internal`] otherwise (the detector is total on a valid
+/// frame, so this is reserved for future fallible stages).
 pub fn locate(frame: &FrameView<'_>, mode: ScanMode) -> Outcome<regions::Regions> {
     let _ = mode;
     match regions::detect(frame) {
@@ -192,8 +192,8 @@ pub fn locate(frame: &FrameView<'_>, mode: ScanMode) -> Outcome<regions::Regions
 /// # Errors
 ///
 /// [`EngineErrorCode::InvalidInput`] for a bad frame or a request whose
-/// rectangle/output dimensions are malformed; [`Internal`] on a sampling
-/// failure that a valid frame should not reach.
+/// rectangle/output dimensions are malformed; [`EngineErrorCode::Internal`] on
+/// a sampling failure that a valid frame should not reach.
 pub fn sample(frame: &FrameView<'_>, requests: &[SampleRequest]) -> Outcome<Vec<Strip>> {
     match sample::sample_strips(frame, requests) {
         Ok(value) => Outcome::Ok { value },

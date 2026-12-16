@@ -107,7 +107,7 @@ impl Scheduler {
     ///
     /// # Panics
     ///
-    /// Never in practice: a [`TrackState`] is created for every `track_id`
+    /// Never in practice: a `TrackState` is created for every `track_id`
     /// above before any lookup, so the internal `expect` always resolves.
     pub fn plan(&mut self, regions: &[(u64, bool)], mode: ScanMode, now_ms: u64) -> SchedulePlan {
         // Ensure a state exists per track.
