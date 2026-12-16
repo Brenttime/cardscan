@@ -133,8 +133,13 @@ test('opt-in matrix over the served build', async (t) => {
           assert.equal(got.trace.keys.stale, 0, 'no stale answer is allowed');
           assert.ok(Array.isArray(got.trace.decisions) && got.trace.decisions.length >= 1, 'decisions must be recorded');
           for (const d of got.trace.decisions) {
-            assert.ok(['exact', 'retry', 'miss'].includes(d.kind), `decision kind must be honest: ${d.kind}`);
+            // Every decision shape the contract names, and nothing else: a
+            // picker is an honest answer the engine gave, but it is never a
+            // proof, so it may not claim one.
+            assert.ok(['exact', 'choice', 'retry', 'miss'].includes(d.kind), `decision kind must be honest: ${d.kind}`);
+            assert.equal(d.proof === true, d.kind === 'exact', 'only a proof may claim to be one');
             if (d.kind === 'exact') assert.ok(d.printing && d.printing.set && d.printing.collector, 'exact decision must carry the proven printing');
+            if (d.kind === 'choice') assert.ok(d.candidates >= 1 && !d.printing, 'a picker names its candidates and proves nothing');
           }
           return;
         }

@@ -230,6 +230,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       // short must be tellable apart from a scheduler that never looked.
       jobs: [],
       pass: { bound: { ...limits }, examined: 0, skipped: 0, ocrCalls: 0 },
+      // Pixels that travelled: the frame in once, and each strip's RGB out.
       copies: { frameIn: frame.data.byteLength, stripsOut: 0, rgbOut: 0 },
     };
     const timings = { detect_ms: 0, regions: [], rec_calls: 0 };
@@ -414,6 +415,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           if (!strip.valid) continue; // out-of-bounds strips are reported, never clamped
           const rgb = bridge.stripRgb(strip.index);
           if (!rgb) throw new EngineRefusal({ ok: false, error: 'rust strip failed: internal:strip-buffer' });
+          trace.copies.stripsOut += 1;
           trace.copies.rgbOut += rgb.byteLength;
           entry.recStrips.push({
             data: rgb,
@@ -735,6 +737,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     }
 
     timings.covered = jobs.filter((j) => j.track.known).length;
+    // The wall-clock cost of this pass, inside the trace: a pass that is slow
+    // must say so where the evidence looks, not only in the read's own span.
+    trace.total_ms = Math.round(clock.now() - start);
     const probeSingle = jobs.length === 1 && jobs[0].track.probe && (!auto || !results.size);
     timings.total_ms = Math.round(clock.now() - start);
     const refused = trace.jobs.filter((job) => job.outcome === 'error');
