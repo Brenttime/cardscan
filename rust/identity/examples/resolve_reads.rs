@@ -1,5 +1,5 @@
-//! Feed raw scene reads to `proof::resolve` and `proof::resolve_regional` and
-//! report what each policy decides.
+//! Feed raw scene reads to `proof::resolve`, `proof::resolve_regional` and
+//! `proof::picker` and report what each policy decides.
 //!
 //! This is the Rust side of the B2 evidence: `experiments/identity/scene-b2.cjs`
 //! runs the real browser scene path over a saved frame and records every raw
@@ -7,8 +7,11 @@
 //! and asks what each policy makes of them, with the provenance the scene
 //! actually had (region, frame, generation, attempt, band). `proof::resolve` is
 //! the strict general engine; `proof::resolve_regional` is the control's
-//! conservative paper rule ported from `frontend/src/scanlab/recovery.mjs`, and
-//! the two are reported side by side so a divergence is visible per region.
+//! conservative paper rule ported from `frontend/src/scanlab/recovery.mjs`; and
+//! `proof::picker` is the control's title picker ported from
+//! `frontend/src/scanlab/regionRead.mjs`, which opens a choice - never a proof -
+//! when the exact footer fails. All three are reported side by side so a
+//! divergence is visible per region.
 //!
 //! Input is one strip per TSV line, nine tab-separated columns:
 //!
@@ -18,12 +21,14 @@
 //!
 //! Output is one TSV line per request: the eleven general-policy columns first
 //! (the original ten plus a candidate count), then seven regional-policy
-//! columns so both decisions sit on one line:
+//! columns, then four picker-policy columns so all three decisions sit on one
+//! line:
 //!
 //! ```text
 //! region layout kind reason title set collector scryfall_id strips blank
 //!        candidates regional_kind regional_reason regional_title regional_set
 //!        regional_collector regional_scryfall_id regional_candidates
+//!        picker_kind picker_reason picker_title picker_candidates
 //! ```
 //!
 //! A strip whose decode is empty is not evidence and is skipped; the count of
@@ -132,8 +137,9 @@ fn main() {
         }
         let decision = proof::resolve(&catalog, layout, &evidence);
         let regional = proof::resolve_regional(&catalog, layout, &evidence);
+        let picked = proof::picker(&catalog, &evidence);
         println!(
-            "{region}\t{layout_name}\t{gkind}\t{greason}\t{gtitle}\t{gset}\t{gcollector}\t{gscryfall}\t{strips}\t{blank}\t{gcandidates}\t{rkind}\t{rreason}\t{rtitle}\t{rset}\t{rcollector}\t{rscryfall}\t{rcandidates}",
+            "{region}\t{layout_name}\t{gkind}\t{greason}\t{gtitle}\t{gset}\t{gcollector}\t{gscryfall}\t{strips}\t{blank}\t{gcandidates}\t{rkind}\t{rreason}\t{rtitle}\t{rset}\t{rcollector}\t{rscryfall}\t{rcandidates}\t{pkind}\t{preason}\t{ptitle}\t{pcandidates}",
             gkind = decision.kind(),
             greason = decision.reason_text(),
             gtitle = exact_title(&decision),
@@ -150,6 +156,10 @@ fn main() {
             rcollector = exact_collector(&regional),
             rscryfall = exact_scryfall(&regional),
             rcandidates = candidate_count(&regional),
+            pkind = picked.kind(),
+            preason = picked.reason_text(),
+            ptitle = choice_title(&picked),
+            pcandidates = candidate_count(&picked),
         );
     }
 }
@@ -161,6 +171,14 @@ fn candidate_count(decision: &Decision) -> usize {
         Decision::Exact(_) => 1,
         Decision::Choice { candidates, .. } => candidates.len(),
         Decision::Retry { .. } | Decision::Miss { .. } => 0,
+    }
+}
+
+/// The choice's title, or empty when the decision is not a choice.
+fn choice_title(decision: &Decision) -> String {
+    match decision {
+        Decision::Choice { title, .. } => title.clone(),
+        _ => String::new(),
     }
 }
 

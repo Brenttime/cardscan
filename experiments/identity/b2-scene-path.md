@@ -17,9 +17,11 @@ exactly-proved result compared against the JS control the same scene produced.
   resolver reads (region, frame, generation, attempt, layout, strip, kind,
   confidence, text). Region ids are unique per frame (`f<frame>r<region>`).
 - `resolve_reads.rs` (`rust/identity/examples/`) — the Rust side: groups the
-  strips by provenance key, builds an `EvidenceSet`, calls `proof::resolve`, and
-  prints one decision per region. It is handed only the raw reads.
-- `compare-reads.cjs` — diffs the Rust decisions against the JS control.
+  strips by provenance key, builds an `EvidenceSet`, calls `proof::resolve`,
+  `proof::resolve_regional` and `proof::picker`, and prints one decision per
+  region carrying all three outcomes. It is handed only the raw reads.
+- `compare-reads.cjs` — diffs the Rust decisions against the JS control, keeping
+  an exact proof, a title choice and a retry as three distinct outcomes.
 
 ## Band roles are fixed at source
 
@@ -57,16 +59,26 @@ Two Rust policies now run side by side on the same raw reads:
   cross-check - never by a confusion fold. It exactly-proves Demonic Consultation
   in **all three** frames, matching the JS control, and correctly refuses the
   stack and inset regions (*"the regional rule reads the card's own footer"*).
+* `proof::picker` - the control's title picker ported whole from the picker in
+  `frontend/src/scanlab/regionRead.mjs`. When the exact footer cannot prove a
+  printing, the picker reads the two title strips and, if they are two strong
+  agreeing reads of a real catalog title that is not excluded, not an alias, not
+  a confusion-fold collision, and names between two and sixty-four printings, it
+  opens a **choice** between them - never a proof. It reproduces the control's
+  choice for the stack (*Field of the Dead*, seven printings) and inset (*Ashnod's
+  Altar*, eighteen printings) regions, and returns a retry - never a choice - for
+  the paper regions, where the regional rule already proved the card.
 
-`compare-reads.cjs` compares the JS control against the regional policy (the
-apples-to-apples pair, since the control IS `recovery.mjs`) and reports the
-general policy beside it. With the roles corrected, all nine regions agree: the
-paper regions prove exactly and identically in both the control and the regional
-rule, and the stack/inset regions are offered a choice by the control and refused
-by the regional rule, so neither auto-proves them.
+`compare-reads.cjs` reproduces the control's `proof || picker || retry` decision
+on the Rust side and keeps the three outcomes distinct: the paper regions prove
+exactly and identically in both the control and the regional rule; the stack and
+inset regions are offered a choice by the control **and** by the picker, with the
+same title and the same number of printings to choose between. A choice is never
+counted as agreement with a retry or a miss, and no region auto-proves a card it
+did not read. With the roles corrected, all nine regions agree.
 
-A confusion fold alone can never authorize a proof through the regional rule,
-and no expected printing id is ever fed to either policy.
+A confusion fold alone can never authorize a proof through the regional rule or
+the picker, and no expected printing id is ever fed to any policy.
 
 ## What this lane does *not* change
 

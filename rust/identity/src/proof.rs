@@ -983,6 +983,121 @@ fn regional_set_code(read: &str) -> Option<String> {
     Some(chars[..3].iter().collect::<String>().to_ascii_lowercase())
 }
 
+/// The confidence the control requires of both title strips before it will
+/// open a printing picker. Higher than the proof floor on purpose: a picker
+/// only names the card, but it still must never be opened on a weak read.
+pub const MIN_PICKER_CONFIDENCE: f32 = 0.90;
+
+/// The control's title picker, ported from `frontend/src/scanlab/regionRead.mjs`
+/// `picker`. When the exact footer proof does not name one printing, strong and
+/// unambiguous title evidence may still open a CHOICE between the printings of
+/// that title. A picker names the card, never the printing, and is never an
+/// accepted result: the user picks.
+///
+/// Every check the control makes is kept:
+///
+/// * exactly two title strips, both at least [`MIN_PICKER_CONFIDENCE`];
+/// * both treatments normalize to the same real catalog title, which is not
+///   excluded and is not a prefix of a longer title;
+/// * the title is already canonical, and no other catalog name folds to a
+///   string containing this title's confusion key - an OCR lookalike the
+///   picker refuses;
+/// * no excluded name collides with the title under the confusion fold (a
+///   duplicated face of the same name is not a collision);
+/// * the title names at least two and at most 64 printings.
+///
+/// A confusion fold never opens a picker; it only vetoes one. When the title
+/// evidence cannot open a choice this returns [`Decision::Retry`], matching the
+/// control's `picker(...) || { retry: true }`.
+#[must_use]
+pub fn picker(catalog: &Catalog, evidence: &[Evidence]) -> Decision {
+    let titles: Vec<&Evidence> = evidence
+        .iter()
+        .filter(|strip| strip.kind == StripKind::Title)
+        .collect();
+    if titles.len() != 2 || titles.iter().any(|strip| strip.confidence < MIN_PICKER_CONFIDENCE) {
+        return Decision::Retry {
+            reason: Reason("the title is not two strong reads"),
+        };
+    }
+    let first = crate::text::normalize_name(titles[0].text.as_str());
+    if !first.unsupported.is_empty() {
+        return Decision::Retry {
+            reason: Reason("a title read carried an unsupported character"),
+        };
+    }
+    let name = first.text.as_str();
+    if name.chars().count() < 6 {
+        return Decision::Retry {
+            reason: Reason("the title is too short to name a card"),
+        };
+    }
+    if titles.iter().any(|strip| {
+        let norm = crate::text::normalize_name(strip.text.as_str());
+        !norm.unsupported.is_empty() || norm.text != name
+    }) {
+        return Decision::Retry {
+            reason: Reason("the title reads disagree"),
+        };
+    }
+    let Some(&name_ix) = catalog.name_index().get(name) else {
+        return Decision::Retry {
+            reason: Reason("the title is not a catalog title"),
+        };
+    };
+    if catalog.is_excluded(name) {
+        return Decision::Retry {
+            reason: Reason("the title is excluded from matching"),
+        };
+    }
+    if catalog.is_prefix_of_longer(name) {
+        return Decision::Retry {
+            reason: Reason("the title is a prefix of a longer title"),
+        };
+    }
+    // The title must already be canonical - an alias is not a pickable key -
+    // and no OTHER name may fold to a string containing this title's confusion
+    // key: that is an OCR lookalike collision the picker refuses.
+    let key = crate::text::fold_confusions(name);
+    if catalog.canonical_name(name_ix) != name {
+        return Decision::Retry {
+            reason: Reason("the title is an alias, not a canonical name"),
+        };
+    }
+    for (index, other) in catalog.names().iter().enumerate() {
+        if catalog.canonical_name(index) == name {
+            continue;
+        }
+        if crate::text::fold_confusions(other).contains(&key) {
+            return Decision::Retry {
+                reason: Reason("the title collides with another name under the confusion fold"),
+            };
+        }
+    }
+    let doubled = format!("{name} {name}");
+    for excluded in catalog.excluded() {
+        if excluded != &doubled && crate::text::fold_confusions(excluded).contains(&key) {
+            return Decision::Retry {
+                reason: Reason("an excluded name collides with the title under the confusion fold"),
+            };
+        }
+    }
+    // A choice needs at least two and at most 64 printings of the title; a
+    // single printing is a proof's job, and an unbounded pool is not a picker.
+    let rows = catalog.by_title(name);
+    if rows.len() < 2 || rows.len() > 64 {
+        return Decision::Retry {
+            reason: Reason("the title does not name a choice of printings"),
+        };
+    }
+    let candidates: Vec<usize> = rows.iter().map(|&row| row as usize).collect();
+    Decision::Choice {
+        title: name.to_owned(),
+        candidates,
+        reason: Reason("the title names a card but the printing is a choice"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,5 +1472,106 @@ mod tests {
         assert_eq!(strip_trailing_mark("4"), "4");
         assert_eq!(strip_trailing_mark("4a"), "4");
         assert_eq!(strip_trailing_mark("254\u{2605}"), "254");
+    }
+
+    /// A title with three printings: enough for the picker to open a choice.
+    fn picker_catalog() -> Catalog {
+        let mut dump = String::from("v\t1\n");
+        dump += "name\tfield of the dead\n";
+        dump += "set\tslc\n";
+        dump += "printing\taaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\tslc\t0001\t20210101\t0\n";
+        dump += "printing\tbbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\tslc\t0002\t20210101\t0\n";
+        dump += "printing\tcccccccc-cccc-cccc-cccc-cccccccccccc\tslc\t0003\t20210101\t0\n";
+        dump += "title\tfield of the dead\t0,1,2\n";
+        Catalog::parse(&dump).expect("picker fixture")
+    }
+
+    /// Two title strips, the only bands the picker reads.
+    fn picker_evidence(titles: [&str; 2], conf: f32) -> Vec<Evidence> {
+        let bands = crate::layout::strips_for(Layout::Paper, "r1");
+        [0usize, 1]
+            .iter()
+            .map(|&band| {
+                let request = &bands[band];
+                Evidence::new(source(&request.id), StripKind::Title, titles[band], conf)
+                    .expect("valid evidence")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_picker_opens_a_choice_for_a_multi_printing_title() {
+        let catalog = picker_catalog();
+        let evidence = picker_evidence(["Field Of The Dead"; 2], 0.95);
+        match picker(&catalog, &evidence) {
+            Decision::Choice { title, candidates, .. } => {
+                assert_eq!(title, "field of the dead");
+                assert_eq!(candidates.len(), 3);
+            }
+            other => panic!("the picker opened nothing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_picker_refuses_a_title_with_a_single_printing() {
+        let mut dump = String::from("v\t1\n");
+        dump += "name\tfield of the dead\n";
+        dump += "set\tslc\n";
+        dump += "printing\taaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\tslc\t0001\t20210101\t0\n";
+        dump += "title\tfield of the dead\t0\n";
+        let catalog = Catalog::parse(&dump).expect("single-printing fixture");
+        let evidence = picker_evidence(["Field Of The Dead"; 2], 0.95);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
+    }
+
+    #[test]
+    fn the_picker_refuses_a_weak_title_read() {
+        let catalog = picker_catalog();
+        // 0.89 clears the proof floor but not the picker's stricter bar.
+        let evidence = picker_evidence(["Field Of The Dead"; 2], 0.89);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
+    }
+
+    #[test]
+    fn the_picker_refuses_disagreeing_title_reads() {
+        let catalog = picker_catalog();
+        let evidence = picker_evidence(["Field Of The Dead", "Field Of The Deck"], 0.95);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
+    }
+
+    #[test]
+    fn the_picker_refuses_a_title_outside_the_catalog() {
+        let catalog = picker_catalog();
+        let evidence = picker_evidence(["Black Lotus"; 2], 0.95);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
+    }
+
+    #[test]
+    fn the_picker_refuses_an_excluded_title() {
+        let mut dump = String::from("v\t1\n");
+        dump += "name\tfield of the dead\n";
+        dump += "set\tslc\n";
+        dump += "printing\taaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\tslc\t0001\t20210101\t0\n";
+        dump += "printing\tbbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\tslc\t0002\t20210101\t0\n";
+        dump += "title\tfield of the dead\t0,1\n";
+        dump += "excluded\tfield of the dead\n";
+        let catalog = Catalog::parse(&dump).expect("excluded fixture");
+        let evidence = picker_evidence(["Field Of The Dead"; 2], 0.95);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
+    }
+
+    #[test]
+    fn the_picker_refuses_a_confusion_fold_collision() {
+        // 'l' and 'e' fold to 'i' and 'c', so "elated" and "ciatcd" fold to the
+        // same string. The picker refuses the lookalike instead of opening a
+        // choice a confusion fold alone could not authorize.
+        let mut dump = String::from("v\t1\n");
+        dump += "name\telated\n";
+        dump += "name\tciatcd\n";
+        dump += "set\tslc\n";
+        dump += "printing\taaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\tslc\t0001\t20210101\t0\n";
+        let catalog = Catalog::parse(&dump).expect("collision fixture");
+        let evidence = picker_evidence(["Elated"; 2], 0.95);
+        assert_eq!(picker(&catalog, &evidence).kind(), "retry");
     }
 }
