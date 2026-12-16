@@ -7,9 +7,9 @@
 # builds and lints cleanly on its own.
 [workspace]
 resolver = "2"
-members = ["bridge"]
+members = ["bridge", "lab"]
 # vision and identity are added at integration:
-#   members = ["bridge", "vision", "identity"]
+#   members = ["bridge", "lab", "vision", "identity"]
 
 [workspace.package]
 version = "0.1.0"

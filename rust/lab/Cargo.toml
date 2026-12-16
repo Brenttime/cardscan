@@ -1,0 +1,26 @@
+# cardscan-lab: the Rust Axum port of the Scan Lab / cardscan HTTP API (C lane,
+# plan §5 C4). It exists to reach behavioural parity with server.py so the
+# Python service can be retired once rollback is rehearsed; Python stays
+# selectable until then.
+#
+# This crate is native-only (never a wasm dependency) and reads the immutable
+# snapshot catalog read-only. It is a lab harness, not a production server:
+# localhost by default, no production proxy.
+[package]
+name = "cardscan-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Axum port of the Cardscan Scan Lab HTTP API for parity with server.py."
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["json", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
