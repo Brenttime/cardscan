@@ -23,7 +23,7 @@
 //! from a letter count.
 
 use crate::index::Catalog;
-use crate::text::{NameMatch, MatchVia};
+use crate::text::{MatchVia, NameMatch};
 
 /// Shortest title the cross-check will consider.
 ///
@@ -81,10 +81,24 @@ pub fn cross_check(catalog: &Catalog, reads: &[NameMatch], candidate_title: &str
         }
     }
     let title = title.expect("checked above");
-    if title.chars().count() < MIN_TITLE_CHARS {
-        return TitleCheck::Weak;
-    }
-    if catalog.is_excluded(&title) || catalog.is_prefix_of_longer(&title) {
+    // Length is NOT a cross-check rule. The control's `titleCheck` asks only
+    // whether the name is empty, excluded, the start of a longer one, or
+    // unknown; the minimum-length rule lives in `uniqueTitlePrinting`, where
+    // the title alone names a printing. A five-letter title ('Swamp', 'Taiga',
+    // 'Taunt') that the catalog spells exactly, under a footer that named the
+    // printing, is a strong read - gating it on length lost those exacts.
+    // A title that starts a longer one ('mind' -> 'mind roots') is NOT weak
+    // here. The control applies that rule only where the title alone would
+    // name a printing (`uniqueTitlePrinting`, and the title-only guess in
+    // pipeline.mjs), never to a footer that already named the printing: a
+    // clipped 'Forest' read over a 'Forest Bear' frame leaves the footer
+    // naming 'Forest Bear's own set and number, which is a different pool,
+    // so the read fails as a disagreement instead. Gating the cross-check on
+    // it made every basic land - and any title that happens to start a longer
+    // printed name - unprovable, which is how the end-to-end path came to
+    // prove nothing at all. See [`may_offer_choice`] and
+    // [`crate::proof::resolve`].
+    if catalog.is_excluded(&title) {
         return TitleCheck::Weak;
     }
     if title != candidate_title {
@@ -122,7 +136,10 @@ pub fn agreed_title(reads: &[NameMatch]) -> Option<String> {
 /// deliberate collision.
 #[must_use]
 pub const fn is_cross_check_read(via: MatchVia) -> bool {
-    matches!(via, MatchVia::Exact | MatchVia::Fuzzy | MatchVia::FuzzyLongRead)
+    matches!(
+        via,
+        MatchVia::Exact | MatchVia::Fuzzy | MatchVia::FuzzyLongRead
+    )
 }
 
 /// The picker gate: may a title alone offer the user a choice?
@@ -196,10 +213,7 @@ mod tests {
     #[test]
     fn a_short_terminal_title_cross_checks_when_the_full_title_agrees() {
         let catalog = catalog();
-        let reads = vec![
-            read("Field of the Dead"),
-            read("Field of the Dead"),
-        ];
+        let reads = vec![read("Field of the Dead"), read("Field of the Dead")];
         // 'dead' is four letters: the old rule threw this away.
         assert!(reads.iter().all(|r| r.title.is_some()));
         assert_eq!(
@@ -209,10 +223,27 @@ mod tests {
     }
 
     #[test]
-    fn a_title_that_is_the_start_of_a_longer_one_is_weak() {
+    fn a_prefix_title_cross_checks_a_footer_that_already_named_it() {
         let catalog = catalog();
         let reads = vec![read("Mind"), read("Mind")];
-        assert_eq!(cross_check(&catalog, &reads, "mind"), TitleCheck::Weak);
+        // 'mind' starts 'mind roots'. That is the title-only rule's business
+        // (below); a footer naming one printing of 'mind' is not vetoed by it.
+        assert_eq!(cross_check(&catalog, &reads, "mind"), TitleCheck::Agrees);
+        // A prefix title may still not offer a choice on its own.
+        assert_eq!(may_offer_choice(&catalog, &reads), None);
+        assert!(catalog.is_prefix_of_longer("mind"));
+    }
+
+    #[test]
+    fn a_clipped_read_of_a_longer_card_disagrees_rather_than_proving() {
+        let catalog = catalog();
+        let reads = vec![read("Mind"), read("Mind")];
+        // The frame is 'Mind Roots': the footer names that printing, whose
+        // title is not the one the read named, so the cross-check disagrees.
+        assert_eq!(
+            cross_check(&catalog, &reads, "mind roots"),
+            TitleCheck::Disagrees
+        );
     }
 
     #[test]
@@ -239,14 +270,20 @@ mod tests {
     fn a_fragment_names_nothing() {
         let catalog = catalog();
         let reads = vec![read("Dead"), read("Dead")];
-        assert_eq!(cross_check(&catalog, &reads, "field of the dead"), TitleCheck::Weak);
+        assert_eq!(
+            cross_check(&catalog, &reads, "field of the dead"),
+            TitleCheck::Weak
+        );
     }
 
     #[test]
     fn the_picker_needs_two_agreeing_reads_and_a_real_pool() {
         let catalog = catalog();
         let reads = vec![read("Field of the Dead"), read("Field of the Dead")];
-        assert_eq!(may_offer_choice(&catalog, &reads).as_deref(), Some("field of the dead"));
+        assert_eq!(
+            may_offer_choice(&catalog, &reads).as_deref(),
+            Some("field of the dead")
+        );
         // One read is not a choice.
         assert!(may_offer_choice(&catalog, &reads[..1]).is_none());
     }

@@ -36,7 +36,7 @@ pub struct Strip<'a> {
     pub data: &'a [u8],
 }
 
-impl<'a> Strip<'a> {
+impl Strip<'_> {
     /// Validates the strip's geometry and buffer length.
     ///
     /// # Errors
@@ -45,7 +45,9 @@ impl<'a> Strip<'a> {
     /// not exactly `width * height * 3` bytes, or an overflowing size.
     pub fn validate(&self) -> Result<()> {
         if self.width == 0 || self.height == 0 {
-            return Err(IdentityError::InvalidInput("strip has a zero dimension".to_owned()));
+            return Err(IdentityError::InvalidInput(
+                "strip has a zero dimension".to_owned(),
+            ));
         }
         let expected = self
             .width
@@ -109,7 +111,8 @@ pub fn group(strips: &[usize], widths: &[(usize, usize)]) -> Vec<Vec<usize>> {
     order.sort_by(|a, b| {
         let left = ratio_of(widths, *a);
         let right = ratio_of(widths, *b);
-        left.partial_cmp(&right).unwrap_or(std::cmp::Ordering::Equal)
+        left.partial_cmp(&right)
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     order.chunks(REC_BATCH).map(<[usize]>::to_vec).collect()
 }

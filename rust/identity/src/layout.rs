@@ -12,6 +12,33 @@
 
 use crate::error::{IdentityError, Result};
 
+/// Where a layout's footer bands sample from.
+///
+/// Only [`FooterSource::CardOwn`] is the card's own printed footer. The other
+/// two are a band that is only *partly* the card's: the sampler has to confirm
+/// how much of it is actually visible before a read from it may be evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterSource {
+    /// The card's own printed footer, unoccluded.
+    CardOwn,
+    /// The sliver of the card's footer left visible under a sleeve rail.
+    RailSliver,
+    /// The footer line inside an inset text box.
+    InsetBox,
+}
+
+impl FooterSource {
+    /// The interface v1 name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::CardOwn => "card",
+            Self::RailSliver => "rail",
+            Self::InsetBox => "inset",
+        }
+    }
+}
+
 /// What the geometry lane found around a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -55,19 +82,47 @@ impl Layout {
         }
     }
 
-    /// True when a non-paper footer may be sampled from this layout.
+    /// Where this layout's footer bands sample from.
     ///
-    /// A rail or inset footer is not the card's own footer, so sampling it is
-    /// diagnostic only. It can never enter a proof.
+    /// Every layout has its own footer bands. A rail or an inset footer is not
+    /// the card's own printed line, so those layouts must have the sampler
+    /// confirm the band was visible before a read from it is evidence.
     #[must_use]
-    pub fn samples_footer(self) -> bool {
+    pub const fn footer_source(self) -> FooterSource {
+        match self {
+            Self::Paper | Self::Standard => FooterSource::CardOwn,
+            Self::Stack => FooterSource::RailSliver,
+            Self::Inset => FooterSource::InsetBox,
+        }
+    }
+
+    /// True when a footer may be sampled from this layout.
+    #[must_use]
+    pub const fn samples_footer(self) -> bool {
+        true
+    }
+
+    /// True when this layout's footer bands are the card's own printed footer.
+    #[must_use]
+    pub const fn footer_is_own(self) -> bool {
         matches!(self, Self::Paper | Self::Standard)
     }
 
-    /// True when the same-frame six-read proof is available for this layout.
+    /// True when the same-frame proof is available for this layout.
+    ///
+    /// Every layout asks for a footer now, so the layout itself never rules a
+    /// proof out; what rules one out is evidence: bands that were not read, a
+    /// band the sampler could not confirm visible, or a footer that does not
+    /// name one printing.
+    #[must_use]
+    pub const fn can_prove(self) -> bool {
+        true
+    }
+
+    /// True when the same-frame six-read proof is available unconditionally.
     #[must_use]
     pub fn proves(self) -> bool {
-        matches!(self, Self::Paper)
+        self.footer_is_own()
     }
 
     /// The title bands: a narrow band for a single line and a wide one for a
@@ -80,23 +135,41 @@ impl Layout {
         }
     }
 
-    /// The footer bands, in the order the control samples them.
+    /// The footer bands, in the order the control samples them: two set-code
+    /// strips then two collector strips.
+    ///
+    /// Every layout has them. A stack's and an inset's are the bands that
+    /// survive that layout's own geometry, not the card's full footer line, so
+    /// they sit lower and narrower than a card face's.
     #[must_use]
     pub fn footer_bands(self) -> &'static [Band] {
         match self {
-            Self::Paper => &[BAND_FOOTER_A, BAND_FOOTER_B, BAND_FOOTER_C, BAND_FOOTER_D],
-            Self::Standard => &[BAND_FOOTER_A, BAND_FOOTER_B, BAND_FOOTER_C, BAND_FOOTER_D],
-            Self::Stack | Self::Inset => &[],
+            Self::Paper | Self::Standard => {
+                &[BAND_FOOTER_A, BAND_FOOTER_B, BAND_FOOTER_C, BAND_FOOTER_D]
+            }
+            Self::Stack => &[
+                BAND_RAIL_FOOTER_SET_A,
+                BAND_RAIL_FOOTER_SET_B,
+                BAND_RAIL_FOOTER_NUMBER_A,
+                BAND_RAIL_FOOTER_NUMBER_B,
+            ],
+            Self::Inset => &[
+                BAND_INSET_FOOTER_SET_A,
+                BAND_INSET_FOOTER_SET_B,
+                BAND_INSET_FOOTER_NUMBER_A,
+                BAND_INSET_FOOTER_NUMBER_B,
+            ],
         }
     }
 
     /// The six bands the same-frame proof reads: two titles, two set codes and
-    /// two collector numbers.
+    /// two collector numbers, in the layout's own geometry.
     #[must_use]
     pub fn proof_bands(self) -> &'static [Band] {
         match self {
-            Self::Paper => PROOF_BANDS,
-            _ => &[],
+            Self::Paper | Self::Standard => PROOF_BANDS,
+            Self::Stack => STACK_PROOF_BANDS,
+            Self::Inset => INSET_PROOF_BANDS,
         }
     }
 
@@ -133,14 +206,18 @@ impl Band {
             .iter()
             .all(|value| value.is_finite());
         if !finite {
-            return Err(IdentityError::InvalidInput("band has a non-finite edge".to_owned()));
+            return Err(IdentityError::InvalidInput(
+                "band has a non-finite edge".to_owned(),
+            ));
         }
         if !(0.0..=1.0).contains(&self.left)
             || !(0.0..=1.0).contains(&self.right)
             || !(0.0..=1.0).contains(&self.top)
             || !(0.0..=1.0).contains(&self.bottom)
         {
-            return Err(IdentityError::InvalidInput("band lies outside the card".to_owned()));
+            return Err(IdentityError::InvalidInput(
+                "band lies outside the card".to_owned(),
+            ));
         }
         if self.right <= self.left || self.bottom <= self.top {
             return Err(IdentityError::InvalidInput("band is degenerate".to_owned()));
@@ -205,6 +282,86 @@ const BAND_FOOTER_D: Band = Band {
     top: 0.947,
     bottom: 0.971,
 };
+
+/// Footer band of a sleeved stack: the set-code column left visible below the
+/// rail. The rail covers the top of the card, so this band is the part of the
+/// card's own footer line that is not behind it.
+const BAND_RAIL_FOOTER_SET_A: Band = Band {
+    left: 0.016,
+    right: 0.172,
+    top: 0.958,
+    bottom: 0.984,
+};
+/// Footer band of a sleeved stack: the set-code column, shifted down.
+const BAND_RAIL_FOOTER_SET_B: Band = Band {
+    left: 0.016,
+    right: 0.172,
+    top: 0.961,
+    bottom: 0.987,
+};
+/// Footer band of a sleeved stack: the collector number left visible below the
+/// rail.
+const BAND_RAIL_FOOTER_NUMBER_A: Band = Band {
+    left: 0.044,
+    right: 0.192,
+    top: 0.968,
+    bottom: 0.994,
+};
+/// Footer band of a sleeved stack: the collector number, shifted.
+const BAND_RAIL_FOOTER_NUMBER_B: Band = Band {
+    left: 0.048,
+    right: 0.192,
+    top: 0.97,
+    bottom: 0.993,
+};
+/// Footer band of an inset: the set-code column inside the fitted border.
+const BAND_INSET_FOOTER_SET_A: Band = Band {
+    left: 0.02,
+    right: 0.24,
+    top: 0.93,
+    bottom: 0.956,
+};
+/// Footer band of an inset: the set-code column, shifted.
+const BAND_INSET_FOOTER_SET_B: Band = Band {
+    left: 0.02,
+    right: 0.24,
+    top: 0.933,
+    bottom: 0.959,
+};
+/// Footer band of an inset: the collector number inside the fitted border.
+const BAND_INSET_FOOTER_NUMBER_A: Band = Band {
+    left: 0.24,
+    right: 0.52,
+    top: 0.93,
+    bottom: 0.956,
+};
+/// Footer band of an inset: the collector number, shifted.
+const BAND_INSET_FOOTER_NUMBER_B: Band = Band {
+    left: 0.24,
+    right: 0.52,
+    top: 0.933,
+    bottom: 0.959,
+};
+
+/// The six same-frame proof bands of a sleeved stack.
+const STACK_PROOF_BANDS: &[Band] = &[
+    BAND_HEADER_NARROW,
+    BAND_HEADER_WIDE,
+    BAND_RAIL_FOOTER_SET_A,
+    BAND_RAIL_FOOTER_SET_B,
+    BAND_RAIL_FOOTER_NUMBER_A,
+    BAND_RAIL_FOOTER_NUMBER_B,
+];
+
+/// The six same-frame proof bands of an inset.
+const INSET_PROOF_BANDS: &[Band] = &[
+    BAND_TITLE_NARROW,
+    BAND_TITLE_WIDE,
+    BAND_INSET_FOOTER_SET_A,
+    BAND_INSET_FOOTER_SET_B,
+    BAND_INSET_FOOTER_NUMBER_A,
+    BAND_INSET_FOOTER_NUMBER_B,
+];
 
 /// The six same-frame proof bands: two title strips, two set-code strips and
 /// two collector strips, each read twice so stability can be tested.
@@ -283,12 +440,17 @@ pub struct StripRequest {
     pub height: usize,
     /// Layout the strip was requested from.
     pub layout: Layout,
+    /// Whether this strip's footer is the card's own printed line.
+    pub source: FooterSource,
 }
 
 /// Every strip a layout requests, in the order the recognizer should read them.
 ///
-/// A layout that cannot sample a footer asks for title strips only, so a rail
-/// or inset is never resolved by a footer it does not have.
+/// Every layout asks for its own footer bands, so the host never has to know
+/// which layouts may be proved: the request table and the evidence table are
+/// one table. A rail or an inset footer carries
+/// [`FooterSource::RailSliver`] or [`FooterSource::InsetBox`], and the proof
+/// layer is what requires the sampler to confirm those bands were visible.
 #[must_use]
 pub fn strips_for(layout: Layout, region_id: &str) -> Vec<StripRequest> {
     let mut out = Vec::new();
@@ -299,6 +461,7 @@ pub fn strips_for(layout: Layout, region_id: &str) -> Vec<StripRequest> {
             band: *band,
             height: layout.strip_height(),
             layout,
+            source: FooterSource::CardOwn,
         });
     }
     if layout.samples_footer() {
@@ -313,6 +476,7 @@ pub fn strips_for(layout: Layout, region_id: &str) -> Vec<StripRequest> {
                 band: *band,
                 height: layout.strip_height(),
                 layout,
+                source: layout.footer_source(),
             });
         }
     }
@@ -324,32 +488,101 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rail_never_asks_for_a_footer_it_does_not_have() {
-        assert!(strips_for(Layout::Stack, "a").iter().all(|s| s.kind == StripKind::Title));
-        assert!(strips_for(Layout::Inset, "a").iter().all(|s| s.kind == StripKind::Title));
-        assert!(strips_for(Layout::Paper, "a")
-            .iter()
-            .any(|s| s.kind == StripKind::Collector));
+    fn every_layout_asks_for_its_own_footer_bands() {
+        for layout in [
+            Layout::Standard,
+            Layout::Paper,
+            Layout::Stack,
+            Layout::Inset,
+        ] {
+            let strips = strips_for(layout, "r1");
+            assert_eq!(strips.len(), 6, "{layout:?}");
+            assert_eq!(
+                strips.iter().filter(|s| s.kind == StripKind::Title).count(),
+                2,
+                "{layout:?}"
+            );
+            assert_eq!(
+                strips
+                    .iter()
+                    .filter(|s| s.kind == StripKind::SetCode)
+                    .count(),
+                2,
+                "{layout:?}"
+            );
+            assert_eq!(
+                strips
+                    .iter()
+                    .filter(|s| s.kind == StripKind::Collector)
+                    .count(),
+                2,
+                "{layout:?}"
+            );
+            // A rail or inset footer is tagged as not being the card's own.
+            for strip in &strips {
+                if strip.kind != StripKind::Title {
+                    assert_eq!(strip.source, layout.footer_source(), "{layout:?}");
+                }
+            }
+        }
+        assert_eq!(Layout::Paper.footer_source(), FooterSource::CardOwn);
+        assert_eq!(Layout::Stack.footer_source(), FooterSource::RailSliver);
+        assert_eq!(Layout::Inset.footer_source(), FooterSource::InsetBox);
+        assert_ne!(
+            strips_for(Layout::Stack, "r1")[2].band,
+            strips_for(Layout::Paper, "r1")[2].band,
+            "a rail samples a different band than a card face"
+        );
     }
 
     #[test]
-    fn only_light_paper_carries_the_six_read_proof() {
+    fn every_strip_id_is_unique_within_a_region() {
+        for layout in [
+            Layout::Standard,
+            Layout::Paper,
+            Layout::Stack,
+            Layout::Inset,
+        ] {
+            let strips = strips_for(layout, "r1");
+            let mut ids: Vec<&str> = strips.iter().map(|s| s.id.as_str()).collect();
+            let count = ids.len();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), count, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn every_layout_has_six_proof_bands_and_only_a_card_face_proves_unconditionally() {
+        for layout in [
+            Layout::Standard,
+            Layout::Paper,
+            Layout::Stack,
+            Layout::Inset,
+        ] {
+            assert!(layout.can_prove(), "{layout:?}");
+            assert_eq!(layout.proof_bands().len(), 6, "{layout:?}");
+            for band in layout.proof_bands() {
+                assert!(band.validate().is_ok(), "{layout:?} {band:?}");
+            }
+        }
         assert!(Layout::Paper.proves());
-        assert!(!Layout::Standard.proves());
+        assert!(Layout::Standard.proves());
         assert!(!Layout::Stack.proves());
         assert!(!Layout::Inset.proves());
-        assert_eq!(Layout::Paper.proof_bands().len(), 6);
     }
 
     #[test]
     fn every_band_is_inside_the_card_and_ordered() {
-        for layout in [Layout::Standard, Layout::Paper, Layout::Stack, Layout::Inset] {
+        for layout in [
+            Layout::Standard,
+            Layout::Paper,
+            Layout::Stack,
+            Layout::Inset,
+        ] {
             for band in layout.title_bands().iter().chain(layout.footer_bands()) {
                 assert!(band.validate().is_ok(), "{layout:?} {band:?}");
             }
-        }
-        for band in Layout::Paper.proof_bands() {
-            assert!(band.validate().is_ok());
         }
     }
 
@@ -361,7 +594,10 @@ mod tests {
             top: 0.0,
             bottom: 0.5,
         };
-        assert_eq!(outside.validate().expect_err("outside").code(), "invalid_input");
+        assert_eq!(
+            outside.validate().expect_err("outside").code(),
+            "invalid_input"
+        );
         let flipped = Band {
             left: 0.5,
             right: 0.1,
@@ -380,7 +616,12 @@ mod tests {
 
     #[test]
     fn layout_names_round_trip() {
-        for layout in [Layout::Standard, Layout::Paper, Layout::Stack, Layout::Inset] {
+        for layout in [
+            Layout::Standard,
+            Layout::Paper,
+            Layout::Stack,
+            Layout::Inset,
+        ] {
             assert_eq!(Layout::from_name(layout.name()), Ok(layout));
         }
         assert!(Layout::from_name("rail").is_err());
