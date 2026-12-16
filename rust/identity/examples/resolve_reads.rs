@@ -72,25 +72,28 @@ fn main() {
     let tsv_path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| panic!("usage: resolve_reads <reads.tsv>"));
-    let dump = std::fs::read_to_string(&dump_path).unwrap_or_else(|err| {
-        panic!("cannot read the catalog dump at {dump_path}: {err}")
-    });
+    let dump = std::fs::read_to_string(&dump_path)
+        .unwrap_or_else(|err| panic!("cannot read the catalog dump at {dump_path}: {err}"));
     let catalog = Catalog::parse(&dump).expect("catalog dump parse failed");
-    let tsv = std::fs::read_to_string(&tsv_path).unwrap_or_else(|err| {
-        panic!("cannot read the raw reads at {tsv_path}: {err}")
-    });
+    let tsv = std::fs::read_to_string(&tsv_path)
+        .unwrap_or_else(|err| panic!("cannot read the raw reads at {tsv_path}: {err}"));
 
     // Group strips by the request they belong to: one region, frame, generation
     // and attempt. A proof is exactly one such request's complete band set.
-    let mut order: Vec<(String, String, u64, u32)> = Vec::new();
-    let mut groups: BTreeMap<(String, String, u64, u32), (String, Vec<RawStrip>)> = BTreeMap::new();
+    // One request's identity: region, frame, generation, attempt.
+    type Request = (String, String, u64, u32);
+    let mut order: Vec<Request> = Vec::new();
+    let mut groups: BTreeMap<Request, (String, Vec<RawStrip>)> = BTreeMap::new();
     for (lineno, line) in tsv.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let parts: Vec<&str> = line.splitn(9, '\t').collect();
         if parts.len() < 9 {
-            panic!("line {} is not nine tab-separated columns: {line:?}", lineno + 1);
+            panic!(
+                "line {} is not nine tab-separated columns: {line:?}",
+                lineno + 1
+            );
         }
         let key = (
             parts[0].to_owned(),
@@ -101,7 +104,9 @@ fn main() {
         if !groups.contains_key(&key) {
             order.push(key.clone());
         }
-        let entry = groups.entry(key).or_insert_with(|| (parts[4].to_owned(), Vec::new()));
+        let entry = groups
+            .entry(key)
+            .or_insert_with(|| (parts[4].to_owned(), Vec::new()));
         entry.1.push(RawStrip {
             id: parts[5].to_owned(),
             kind: parse_kind(parts[6]),

@@ -588,7 +588,8 @@ mod tests {
             // The collector band is the first sampled column, the set code the
             // second: the roles must agree with the geometry, not contradict it.
             assert_eq!(
-                footer[0].band, layout.footer_bands()[0],
+                footer[0].band,
+                layout.footer_bands()[0],
                 "band 0 is the first footer band"
             );
         }

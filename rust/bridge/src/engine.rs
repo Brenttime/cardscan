@@ -26,7 +26,6 @@ use cardscan_identity::decode::{self, DecodedLine};
 use cardscan_identity::index::Catalog;
 use cardscan_identity::layout::{self, Layout, StripKind};
 use cardscan_identity::proof::{self, Decision, Evidence, StripRef};
-use cardscan_identity::title;
 use cardscan_vision::codec;
 use cardscan_vision::frame::{FrameMeta as VisionFrameMeta, FrameView, PixelFormat};
 use cardscan_vision::regions::{RegionDetector, ScanMode};
@@ -501,7 +500,9 @@ impl Engine {
     /// # Errors
     ///
     /// `unsupported` before `load`; `invalid_input` for an unknown layout, a
-    /// malformed read or evidence B rejects; the key names the region.
+    /// malformed read or a strip the plan never asked for; the key names the
+    /// region. A band that decoded to nothing is not a malformed read: it is
+    /// not evidence, and is left out of the batch for the policies to judge.
     pub fn resolve(
         &self,
         key: &KeyJson,
@@ -515,45 +516,50 @@ impl Engine {
         let layout = Layout::from_name(layout).map_err(|err| {
             EngineError::with_key(OutcomeCode::InvalidInput, format!("layout {layout}: {err}"))
         })?;
-        let evidence = reads
-            .iter()
-            .map(|read| {
-                let kind = match read.kind.as_str() {
-                    "title" => StripKind::Title,
-                    "set" => StripKind::SetCode,
-                    "collector" => StripKind::Collector,
-                    _ => {
-                        return Err(EngineError::with_key(
-                            OutcomeCode::InvalidInput,
-                            format!("read kind {}", read.kind),
-                        ))
-                    }
-                };
-                // The read must name the band it was read from. A strip the
-                // plan never requested is not evidence, so an invented
-                // identifier is refused here rather than argued into a proof.
-                let source = key.strip_ref(&read.strip_id)?;
+        let mut evidence = Vec::new();
+        for read in reads {
+            let kind = match read.kind.as_str() {
+                "title" => StripKind::Title,
+                "set" => StripKind::SetCode,
+                "collector" => StripKind::Collector,
+                _ => {
+                    return Err(EngineError::with_key(
+                        OutcomeCode::InvalidInput,
+                        format!("read kind {}", read.kind),
+                    ))
+                }
+            };
+            // The read must name the band it was read from. A strip the
+            // plan never requested is not evidence, so an invented
+            // identifier is refused here rather than argued into a proof.
+            let source = key.strip_ref(&read.strip_id)?;
+            if read.text.is_empty() {
+                // The host reports every strip it decoded, a band that
+                // decoded to nothing included. Such a band is not evidence -
+                // the invariant [`Evidence::new`] keeps - so it is left out
+                // of the batch instead of failing a request whose other
+                // bands are sound. The policies still see every band that
+                // did decode, and a band left out is a retry, never a
+                // thinner proof.
+                continue;
+            }
+            evidence.push(
                 Evidence::with_visibility(source, kind, &read.text, read.confidence, read.visible)
                     .map_err(|err| {
                         EngineError::with_key(OutcomeCode::InvalidInput, format!("evidence: {err}"))
-                    })
-            })
-            .collect::<Result<Vec<_>, EngineError>>()?;
-        let decision = proof::resolve(catalog, layout, &evidence);
+                    })?,
+            );
+        }
+        // B's policies decide, in the control's order: the strict general
+        // proof, the control's conservative regional paper rule, then the
+        // title picker. The bridge adds no threshold, no role rule and no
+        // candidate of its own; it verifies the batch is one request's
+        // evidence and lets the policies answer.
+        let general = proof::resolve(catalog, layout, &evidence);
+        let regional = proof::resolve_regional(catalog, layout, &evidence);
+        let decision = control_decision(catalog, layout, &evidence, &general, &regional);
         let mut out = decision_json(catalog, key, &decision);
         out["layout"] = json!(layout.name());
-        // A picker is not a proof. When the proof stopped short of an exact,
-        // B's own gate decides whether the two agreeing title reads may offer
-        // the user the title's printings as labeled alternatives; the bridge
-        // adds no threshold, no title rule and no candidate of its own, and
-        // the answer still carries the full key and an unknown finish.
-        if !matches!(decision, Decision::Exact(_))
-            && proof::EvidenceSet::try_new(layout, &evidence).is_ok()
-        {
-            if let Some(choice) = offered_choice(catalog, key, layout.name(), &evidence) {
-                out = choice;
-            }
-        }
         Ok(out)
     }
 }
@@ -634,54 +640,65 @@ fn decision_json(catalog: &Catalog, key: &KeyJson, decision: &Decision) -> Value
     out
 }
 
-/// B's picker gate applied to one region's reads.
+/// The bridge's answer for one region: B's policies in the control's order.
 ///
-/// `Some` only when the proof produced no exact and B's own
-/// [`title::may_offer_choice`] accepts the title reads: two agreeing reads, a
-/// canonical unexcluded title that is not the start of a longer one, and a
-/// printing pool small enough to be a real choice. The candidates come from
-/// the catalog's own title index; nothing here narrows or ranks them.
-fn offered_choice(
+/// The strict general proof ([`proof::resolve`]) stands wherever the footer
+/// it reads is the card's own. Beside it the control's conservative regional
+/// rule ([`proof::resolve_regional`]) may name a card face's printing from
+/// genuine complete roles and same-key evidence. Where neither proves, the
+/// title picker ([`proof::picker`]) may still open a labeled choice on strong
+/// titles: a blank or weak footer band never closes it, and a protocol fault
+/// never opens it.
+///
+/// A rail or an inset footer is diagnostic for this bridge: the control never
+/// resolves a printing from it, and a general proof that rests on such a band
+/// is refused here rather than accepted as proof.
+fn control_decision(
     catalog: &Catalog,
-    key: &KeyJson,
-    layout: &str,
+    layout: Layout,
     evidence: &[Evidence],
-) -> Option<Value> {
-    let reads: Vec<cardscan_identity::text::NameMatch> = evidence
-        .iter()
-        .filter(|strip| strip.kind == StripKind::Title)
-        .map(|strip| cardscan_identity::text::find_card_by_ocr(catalog, &strip.text))
-        .collect();
-    let title = title::may_offer_choice(catalog, &reads)?;
-    let candidates: Vec<Value> = catalog
-        .by_title(&title)
-        .iter()
-        .filter_map(|index| {
-            let printing = catalog.printing(usize::try_from(*index).ok()?)?;
-            Some(json!({
-                "index": index,
-                "scryfallId": printing.scryfall_id,
-                "set": printing.set,
-                "number": printing.number,
-            }))
-        })
-        .collect();
-    if candidates.len() < 2 {
-        // One printing under a title is not a choice; the proof owns that case.
-        return None;
+    general: &Decision,
+    regional: &Decision,
+) -> Decision {
+    // Two strict proofs of one evidence set must name the same printing. If
+    // they do not, the evidence contradicts itself and no automatic answer
+    // ships. The two policies cannot diverge on today's evidence, and this
+    // refusal is the fail-closed answer if a future one ever does.
+    if let (Decision::Exact(one), Decision::Exact(other)) = (general, regional) {
+        if one.printing_index() != other.printing_index() {
+            return Decision::Miss {
+                reason: proof::Reason("the strict proof and the regional proof disagree"),
+            };
+        }
     }
-    Some(json!({
-        "kind": "choice",
-        "key": key,
-        "title": title,
-        "layout": layout,
-        "reason": "the footer does not name exactly one printing",
-        "candidates": candidates,
-        // A picker is never a finish claim, and never a proof.
-        "finish": "unknown",
-        "finishSource": "unknown",
-        "proof": false,
-    }))
+    if matches!(regional, Decision::Exact(_)) {
+        return regional.clone();
+    }
+    if matches!(general, Decision::Exact(_)) && layout.footer_is_own() {
+        return general.clone();
+    }
+    // The picker opens wherever the batch is one request's evidence, or a
+    // request whose bands are not all present - a blank footer band keeps the
+    // picker open on a strong title. A protocol fault (a foreign strip, a
+    // crossed role, a band read twice, no evidence at all) never does.
+    let picker_allowed = match proof::EvidenceSet::try_new(layout, evidence) {
+        Ok(_) | Err(proof::EvidenceFault::Incomplete { .. }) => true,
+        Err(_) => false,
+    };
+    if picker_allowed {
+        let picked = proof::picker(catalog, evidence);
+        if matches!(picked, Decision::Choice { .. }) {
+            return picked;
+        }
+    }
+    if matches!(general, Decision::Exact(_)) {
+        return Decision::Miss {
+            reason: proof::Reason("a rail or an inset footer is diagnostic, never a proof"),
+        };
+    }
+    // Neither policy proved and the picker did not open: the strict general
+    // policy's honest stop stands.
+    general.clone()
 }
 
 #[cfg(test)]
@@ -887,18 +904,35 @@ mod tests {
         assert_eq!(value["text"], "z");
     }
 
-    /// The six bands the plan asks for, addressed by their planned ids.
-    fn reads_for(region: &KeyJson, title: &str, set: &str, collector: &str) -> Vec<ReadJson> {
+    /// The six bands the plan asks for, addressed by their planned ids, each
+    /// labeled with the wire role the layout assigns to that band. The host
+    /// labels a read from the plan, so this helper labels it the same way: a
+    /// card face samples its collector number in the first two footer bands
+    /// and its set code in the last two, while a rail or an inset keeps its
+    /// own column order.
+    fn reads_for(
+        region: &KeyJson,
+        layout: Layout,
+        title: &str,
+        set: &str,
+        collector: &str,
+    ) -> Vec<ReadJson> {
         let area = region.region_string();
-        serde_json::from_value(json!([
-            {"kind": "title", "text": title, "confidence": 0.95, "stripId": format!("{area}:title:0")},
-            {"kind": "title", "text": title, "confidence": 0.95, "stripId": format!("{area}:title:1")},
-            {"kind": "set", "text": set, "confidence": 0.95, "stripId": format!("{area}:footer:0")},
-            {"kind": "set", "text": set, "confidence": 0.95, "stripId": format!("{area}:footer:1")},
-            {"kind": "collector", "text": collector, "confidence": 0.95, "stripId": format!("{area}:footer:2")},
-            {"kind": "collector", "text": collector, "confidence": 0.95, "stripId": format!("{area}:footer:3")}
-        ]))
-        .expect("reads")
+        cardscan_identity::layout::strips_for(layout, &area)
+            .iter()
+            .map(|request| ReadJson {
+                kind: strip_kind_name(request.kind).to_owned(),
+                text: match request.kind {
+                    StripKind::Title => title,
+                    StripKind::SetCode => set,
+                    StripKind::Collector => collector,
+                }
+                .to_owned(),
+                confidence: 0.95,
+                strip_id: request.id.clone(),
+                visible: None,
+            })
+            .collect()
     }
 
     fn key() -> KeyJson {
@@ -923,7 +957,7 @@ mod tests {
             .resolve(
                 &key(),
                 "paper",
-                &reads_for(&key(), "morbid opportunist", "le", "233"),
+                &reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233"),
             )
             .expect("resolve");
         assert_eq!(value["kind"], "choice", "{value}");
@@ -944,7 +978,7 @@ mod tests {
             .resolve(
                 &key(),
                 "paper",
-                &reads_for(&key(), "morbid opportunist", "le", "233"),
+                &reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233"),
             )
             .expect("resolve");
         assert_eq!(value["kind"], "exact", "{value}");
@@ -962,7 +996,7 @@ mod tests {
     fn a_strip_the_plan_never_asked_for_never_proves_anything() {
         let mut engine = Engine::new();
         engine.load(SHARED, dictionary()).expect("load");
-        let mut reads = reads_for(&key(), "morbid opportunist", "le", "233");
+        let mut reads = reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233");
         // Another region's band id: the same pixels read somewhere else are
         // not this request's evidence, and the engine says so rather than
         // quietly accepting a batch it cannot attribute.
@@ -983,7 +1017,7 @@ mod tests {
         engine.load(UNIQUE, dictionary()).expect("load");
         // One band the sampler could not cut: an incomplete batch is a retry,
         // never a thinner proof.
-        let reads: Vec<_> = reads_for(&key(), "morbid opportunist", "le", "233")
+        let reads: Vec<_> = reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233")
             .into_iter()
             .enumerate()
             .filter(|(index, _)| *index != 4)
@@ -1001,7 +1035,7 @@ mod tests {
         // retry rather than a proof.
         let mut engine = Engine::new();
         engine.load(DUMP, dictionary()).expect("load");
-        let mut reads = reads_for(&key(), "clear skies", "abc", "1");
+        let mut reads = reads_for(&key(), Layout::Stack, "clear skies", "abc", "1");
         for read in &mut reads[2..] {
             read.visible = Some(0.5);
         }
@@ -1011,6 +1045,88 @@ mod tests {
             value["kind"] == "retry" || value["kind"] == "choice",
             "{value}"
         );
+    }
+
+    #[test]
+    fn a_confirmed_rail_footer_still_is_never_a_proof() {
+        // The general proof may name a printing from a rail footer the
+        // sampler confirmed visible; this bridge does not accept that proof,
+        // because the control never resolves a printing from a band that is
+        // not the card's own. The refusal is honest: no exact, no picker, no
+        // proof.
+        let mut engine = Engine::new();
+        engine.load(UNIQUE, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), Layout::Stack, "morbid opportunist", "le", "233");
+        for read in &mut reads[2..] {
+            read.visible = Some(1.0);
+        }
+        let value = engine.resolve(&key(), "stack", &reads).expect("resolve");
+        assert_eq!(value["kind"], "miss", "{value}");
+        assert_eq!(
+            value["reason"], "a rail or an inset footer is diagnostic, never a proof",
+            "{value}"
+        );
+        assert_eq!(value["proof"], false);
+    }
+
+    #[test]
+    fn a_blank_footer_band_leaves_the_picker_open() {
+        // The host reports every strip it decoded, a band that decoded to
+        // nothing included. That band is not evidence, but it does not fail
+        // the request either: the strong titles still name the card, and the
+        // honest answer is the same labeled choice the control opens.
+        let mut engine = Engine::new();
+        engine.load(SHARED, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233");
+        // A card face reads its collector number in the first two footer
+        // bands; blank one of them.
+        reads[3].text = String::new();
+        let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
+        assert_eq!(value["kind"], "choice", "{value}");
+        assert_eq!(value["candidates"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["proof"], false);
+    }
+
+    #[test]
+    fn a_crossed_footer_role_is_refused_and_never_offers_a_choice() {
+        // The wire role of a band is what the plan asked it to read. Swapping
+        // the collector and set reads of a card face is contradictory
+        // evidence: the batch is refused, and the refusal is a miss, never a
+        // picker over the same titles.
+        let mut engine = Engine::new();
+        engine.load(SHARED, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233");
+        reads[2].kind = "set".to_owned();
+        reads[4].kind = "collector".to_owned();
+        let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
+        assert_eq!(value["kind"], "miss", "{value}");
+        assert_eq!(
+            value["reason"],
+            "a strip's role disagrees with the band it came from"
+        );
+        assert!(
+            value.get("candidates").is_none(),
+            "a protocol fault proves no picker"
+        );
+    }
+
+    #[test]
+    fn a_band_read_twice_is_refused_not_argued_into_a_proof() {
+        // One band read twice into one request is one piece of evidence
+        // pretending to corroborate itself: the batch is refused.
+        let mut engine = Engine::new();
+        engine.load(UNIQUE, dictionary()).expect("load");
+        let mut reads = reads_for(&key(), Layout::Paper, "morbid opportunist", "le", "233");
+        reads[5] = ReadJson {
+            kind: "collector".to_owned(),
+            text: "233".to_owned(),
+            confidence: 0.95,
+            strip_id: reads[2].strip_id.clone(),
+            visible: None,
+        };
+        let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
+        assert_eq!(value["kind"], "miss", "{value}");
+        assert_eq!(value["reason"], "a band was read twice into one request");
     }
 
     #[test]
