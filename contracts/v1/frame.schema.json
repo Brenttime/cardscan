@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cardscan.local/contracts/v1/frame.schema.json",
+  "title": "Frame (Host -> Vision locate input, serialized metadata form)",
+  "description": "Serialized metadata for one camera frame. The pixel buffer is NOT inlined here: it moves by transfer or a scoped view (plan §3), so it is described by rgba8.byteLength and rgba8.sha256. Geometry is top-left origin, native orientation, unmirrored; capturedMs is a host monotonic clock value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "epoch", "frameId", "capturedMs", "width", "height", "strideBytes", "rgba8", "mode"],
+  "properties": {
+    "version": { "const": 1 },
+    "epoch": { "type": "integer", "minimum": 0 },
+    "frameId": { "type": "integer", "minimum": 0 },
+    "capturedMs": { "type": "number", "minimum": 0 },
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "strideBytes": { "type": "integer", "minimum": 4 },
+    "rgba8": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["byteLength", "sha256"],
+      "properties": {
+        "byteLength": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "mode": { "enum": ["auto", "single"] }
+  }
+}

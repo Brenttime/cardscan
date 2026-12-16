@@ -1,0 +1,105 @@
+{
+  "case": "three-mixed",
+  "description": "Three cards at 0/90/270 degrees. Each region carries its own rotationCW.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 21,
+    "capturedMs": 30,
+    "width": 1920,
+    "height": 1080,
+    "strideBytes": 7680,
+    "rgba8": {
+      "byteLength": 8294400,
+      "sha256": "43a9ac02515eeac5281aa5fc838285fb6b6910af1b4461faf3b1b7e083b67c5b"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 21,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 1,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 120,
+            "y": 200
+          },
+          {
+            "x": 420,
+            "y": 200
+          },
+          {
+            "x": 420,
+            "y": 620
+          },
+          {
+            "x": 120,
+            "y": 620
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.95,
+        "priority": 3
+      },
+      {
+        "regionId": 2,
+        "trackId": 2,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 500,
+            "y": 200
+          },
+          {
+            "x": 800,
+            "y": 200
+          },
+          {
+            "x": 800,
+            "y": 620
+          },
+          {
+            "x": 500,
+            "y": 620
+          }
+        ],
+        "rotationCW": 90,
+        "layout": "standard",
+        "quality": 0.8,
+        "priority": 2
+      },
+      {
+        "regionId": 3,
+        "trackId": 3,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 900,
+            "y": 200
+          },
+          {
+            "x": 1200,
+            "y": 200
+          },
+          {
+            "x": 1200,
+            "y": 620
+          },
+          {
+            "x": 900,
+            "y": 620
+          }
+        ],
+        "rotationCW": 270,
+        "layout": "stack",
+        "quality": 0.7,
+        "priority": 1
+      }
+    ]
+  }
+}

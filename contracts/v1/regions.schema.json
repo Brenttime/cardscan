@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cardscan.local/contracts/v1/regions.schema.json",
+  "title": "Regions (Vision -> Host locate output)",
+  "description": "A frame's detection result. Includes unscheduled visible regions for ownership. No title, identity or cached evidence appears here. Corners are source-frame pixel coordinates, clockwise TL, TR, BR, BL in upright reading order; rotationCW is descriptive once corners are ordered.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["epoch", "frameId", "regions"],
+  "properties": {
+    "epoch": { "type": "integer", "minimum": 0 },
+    "frameId": { "type": "integer", "minimum": 0 },
+    "regions": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/region" }
+    }
+  },
+  "definitions": {
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["regionId", "trackId", "generation", "corners", "rotationCW", "layout", "quality", "priority"],
+      "properties": {
+        "regionId": { "type": "integer", "minimum": 0 },
+        "trackId": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 0 },
+        "corners": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "$ref": "#/definitions/point" }
+        },
+        "rotationCW": { "enum": [0, 90, 180, 270] },
+        "layout": { "type": "string", "minLength": 1 },
+        "quality": { "type": "number", "minimum": 0, "maximum": 1 },
+        "priority": { "type": "number" }
+      }
+    }
+  }
+}

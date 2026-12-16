@@ -1,0 +1,132 @@
+{
+  "case": "duplicate-title",
+  "description": "Two positions, same title/printing. Two distinct tracks, two exact decisions.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 33,
+    "capturedMs": 40,
+    "width": 1920,
+    "height": 1080,
+    "strideBytes": 7680,
+    "rgba8": {
+      "byteLength": 8294400,
+      "sha256": "77d455a34b4d13ad518a7733fcfb2f83ba4fa5b1784c450e9b2e45c0c2e7cd9b"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 33,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 1,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 150,
+            "y": 250
+          },
+          {
+            "x": 470,
+            "y": 250
+          },
+          {
+            "x": 470,
+            "y": 700
+          },
+          {
+            "x": 150,
+            "y": 700
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.92,
+        "priority": 2
+      },
+      {
+        "regionId": 2,
+        "trackId": 2,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 650,
+            "y": 250
+          },
+          {
+            "x": 970,
+            "y": 250
+          },
+          {
+            "x": 970,
+            "y": 700
+          },
+          {
+            "x": 650,
+            "y": 700
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.92,
+        "priority": 1
+      }
+    ]
+  },
+  "result": {
+    "epoch": 1,
+    "frameId": 33,
+    "decisions": [
+      {
+        "kind": "exact",
+        "key": {
+          "epoch": 1,
+          "frameId": 33,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "printing": {
+          "printingId": "uuid-demonic-consultation",
+          "set": "SLC",
+          "collector": "4",
+          "title": "Demonic Consultation",
+          "proof": {
+            "title": true,
+            "set": true,
+            "collector": true
+          }
+        },
+        "finish": "unknown",
+        "finishSource": "unknown"
+      },
+      {
+        "kind": "exact",
+        "key": {
+          "epoch": 1,
+          "frameId": 33,
+          "regionId": 2,
+          "trackId": 2,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "printing": {
+          "printingId": "uuid-demonic-consultation",
+          "set": "SLC",
+          "collector": "4",
+          "title": "Demonic Consultation",
+          "proof": {
+            "title": true,
+            "set": true,
+            "collector": true
+          }
+        },
+        "finish": "unknown",
+        "finishSource": "unknown"
+      }
+    ]
+  }
+}

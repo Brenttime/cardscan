@@ -1,0 +1,108 @@
+{
+  "case": "ambiguous-swap",
+  "description": "Tracks crossed positions; ownership ambiguous. Resolve returns retry, not a guessed exact.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 55,
+    "capturedMs": 60,
+    "width": 1280,
+    "height": 720,
+    "strideBytes": 5120,
+    "rgba8": {
+      "byteLength": 3686400,
+      "sha256": "4788d685356af299a34412d4886924b9088655fe9bb479b97c048e073d42c008"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 55,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 1,
+        "generation": 2,
+        "corners": [
+          {
+            "x": 120,
+            "y": 120
+          },
+          {
+            "x": 420,
+            "y": 120
+          },
+          {
+            "x": 420,
+            "y": 540
+          },
+          {
+            "x": 120,
+            "y": 540
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.6,
+        "priority": 2
+      },
+      {
+        "regionId": 2,
+        "trackId": 2,
+        "generation": 2,
+        "corners": [
+          {
+            "x": 520,
+            "y": 120
+          },
+          {
+            "x": 820,
+            "y": 120
+          },
+          {
+            "x": 820,
+            "y": 540
+          },
+          {
+            "x": 520,
+            "y": 540
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.6,
+        "priority": 1
+      }
+    ]
+  },
+  "result": {
+    "epoch": 1,
+    "frameId": 55,
+    "decisions": [
+      {
+        "kind": "retry",
+        "key": {
+          "epoch": 1,
+          "frameId": 55,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 2,
+          "attemptId": 1
+        },
+        "reason": "track crossed positions; ownership ambiguous"
+      },
+      {
+        "kind": "retry",
+        "key": {
+          "epoch": 1,
+          "frameId": 55,
+          "regionId": 2,
+          "trackId": 2,
+          "generation": 2,
+          "attemptId": 1
+        },
+        "reason": "track crossed positions; ownership ambiguous"
+      }
+    ]
+  }
+}

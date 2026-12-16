@@ -1,0 +1,76 @@
+{
+  "case": "clipped-footer",
+  "description": "NEGATIVE. Required footer strip extends past the region; valid=false vetoes.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 72,
+    "capturedMs": 70,
+    "width": 1280,
+    "height": 720,
+    "strideBytes": 5120,
+    "rgba8": {
+      "byteLength": 3686400,
+      "sha256": "0722925148174ececa85354c69f972405ce26f3c067bb4ecd35c0ca761fb47b9"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 72,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 1,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 0,
+            "y": 600
+          },
+          {
+            "x": 300,
+            "y": 600
+          },
+          {
+            "x": 300,
+            "y": 800
+          },
+          {
+            "x": 0,
+            "y": 800
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.4,
+        "priority": 1
+      }
+    ]
+  },
+  "strips": {
+    "epoch": 1,
+    "frameId": 72,
+    "strips": [
+      {
+        "stripId": 1,
+        "key": {
+          "epoch": 1,
+          "frameId": 72,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "width": 640,
+        "height": 48,
+        "rgb8": {
+          "byteLength": 92160,
+          "sha256": "03e6833b8a5ca960976e9fd9676268d30e1f8200bdc2418a9aaa1c2e08191acf"
+        },
+        "valid": false,
+        "inBounds": false
+      }
+    ]
+  }
+}

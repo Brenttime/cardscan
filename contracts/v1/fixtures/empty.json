@@ -1,0 +1,23 @@
+{
+  "case": "empty",
+  "description": "No cards visible. locate returns zero regions; ownership stays empty.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 1,
+    "capturedMs": 0,
+    "width": 640,
+    "height": 480,
+    "strideBytes": 2560,
+    "rgba8": {
+      "byteLength": 1228800,
+      "sha256": "b91b8ad275e1095100c83c2291caa50ef4e9cf6ce8fd375f0876051fe1dcdb30"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 1,
+    "regions": []
+  }
+}

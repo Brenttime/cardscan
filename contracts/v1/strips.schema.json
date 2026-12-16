@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cardscan.local/contracts/v1/strips.schema.json",
+  "title": "Strips (Identity plan -> Vision sample boundary)",
+  "description": "The B<->A sampling boundary. B defines normalized upright strip rectangles, treatment and output dimensions per layout (Requests). A returns packed RGB8 strips (Strips). Binary pixel buffers move out-of-band and are described by byteLength/sha256. A required strip whose band is out of bounds vetoes the attempt (valid=false); it is never silently dropped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["epoch", "frameId"],
+  "properties": {
+    "epoch": { "type": "integer", "minimum": 0 },
+    "frameId": { "type": "integer", "minimum": 0 },
+    "requests": { "type": "array", "items": { "$ref": "#/definitions/stripRequest" } },
+    "strips": { "type": "array", "items": { "$ref": "#/definitions/strip" } },
+    "batches": { "type": "array", "items": { "$ref": "#/definitions/batch" } }
+  },
+  "definitions": {
+    "requestKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch", "frameId", "regionId", "trackId", "generation", "attemptId"],
+      "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
+        "frameId": { "type": "integer", "minimum": 0 },
+        "regionId": { "type": "integer", "minimum": 0 },
+        "trackId": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 0 },
+        "attemptId": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stripRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stripId", "key", "rect", "treatment", "outWidth", "outHeight", "required"],
+      "properties": {
+        "stripId": { "type": "integer", "minimum": 0 },
+        "key": { "$ref": "#/definitions/requestKey" },
+        "rect": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "w", "h"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+            "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        },
+        "treatment": { "type": "string", "minLength": 1 },
+        "outWidth": { "type": "integer", "minimum": 1 },
+        "outHeight": { "type": "integer", "minimum": 1 },
+        "required": { "type": "boolean" }
+      }
+    },
+    "strip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stripId", "key", "width", "height", "rgb8", "valid", "inBounds"],
+      "properties": {
+        "stripId": { "type": "integer", "minimum": 0 },
+        "key": { "$ref": "#/definitions/requestKey" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "rgb8": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["byteLength", "sha256"],
+          "properties": {
+            "byteLength": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "valid": { "type": "boolean" },
+        "inBounds": { "type": "boolean" }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stripIds", "width", "shape", "input"],
+      "properties": {
+        "stripIds": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "width": { "type": "integer", "minimum": 1 },
+        "shape": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["elementCount", "sha256"],
+          "properties": {
+            "elementCount": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      }
+    }
+  }
+}

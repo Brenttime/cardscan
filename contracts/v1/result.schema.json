@@ -1,0 +1,90 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cardscan.local/contracts/v1/result.schema.json",
+  "title": "Result (Identity infer/resolve output)",
+  "description": "Decoded reads and the per-region decisions the identity engine returns. Each read and decision carries the full region key. A decision is exact/choice/retry/miss; printingId is a canonical UUID internally (UI maps to mtg-*). Finish is never inferred from price or glare. Position in a batch is never an identity source.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["epoch", "frameId"],
+  "properties": {
+    "epoch": { "type": "integer", "minimum": 0 },
+    "frameId": { "type": "integer", "minimum": 0 },
+    "reads": { "type": "array", "items": { "$ref": "#/definitions/read" } },
+    "decisions": { "type": "array", "items": { "$ref": "#/definitions/decision" } }
+  },
+  "definitions": {
+    "requestKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch", "frameId", "regionId", "trackId", "generation", "attemptId"],
+      "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
+        "frameId": { "type": "integer", "minimum": 0 },
+        "regionId": { "type": "integer", "minimum": 0 },
+        "trackId": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 0 },
+        "attemptId": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stripId", "key", "text", "confidence", "stage", "provider"],
+      "properties": {
+        "stripId": { "type": "integer", "minimum": 0 },
+        "key": { "$ref": "#/definitions/requestKey" },
+        "text": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "conflicts": { "type": "array", "items": { "type": "string" } },
+        "uncertainty": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "verifiedPrinting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["printingId", "set", "collector", "title", "proof"],
+      "properties": {
+        "printingId": { "type": "string", "minLength": 1 },
+        "set": { "type": "string", "minLength": 1 },
+        "collector": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "proof": {}
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "key"],
+      "properties": {
+        "kind": { "enum": ["exact", "choice", "retry", "miss"] },
+        "key": { "$ref": "#/definitions/requestKey" },
+        "printing": { "$ref": "#/definitions/verifiedPrinting" },
+        "finish": { "enum": ["unknown", "normal", "foil", "etched"] },
+        "finishSource": { "enum": ["unknown", "onlyAvailable", "manual", "verified"] },
+        "title": { "type": "string" },
+        "candidateIds": { "type": "array", "items": { "type": "string" } },
+        "reason": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "exact" } } },
+          "then": { "required": ["printing", "finish", "finishSource"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "choice" } } },
+          "then": { "required": ["title", "candidateIds", "reason"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "retry" } } },
+          "then": { "required": ["reason"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "miss" } } },
+          "then": { "required": ["reason"] }
+        }
+      ]
+    }
+  }
+}

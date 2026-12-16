@@ -1,0 +1,38 @@
+{
+  "case": "delayed-after-reset",
+  "description": "NEGATIVE. Reply keyed to epoch 3 arrives after reset to epoch 4. Route as stale.",
+  "reset": {
+    "previousEpoch": 3,
+    "newEpoch": 4
+  },
+  "lateReply": {
+    "epoch": 3,
+    "frameId": 99,
+    "decisions": [
+      {
+        "kind": "exact",
+        "key": {
+          "epoch": 3,
+          "frameId": 99,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "printing": {
+          "printingId": "uuid-late",
+          "set": "X",
+          "collector": "1",
+          "title": "Late",
+          "proof": {}
+        },
+        "finish": "unknown",
+        "finishSource": "unknown"
+      }
+    ]
+  },
+  "currentEpoch": 4,
+  "expect": {
+    "routed": "stale"
+  }
+}

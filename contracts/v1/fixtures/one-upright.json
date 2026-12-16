@@ -1,0 +1,51 @@
+{
+  "case": "one-upright",
+  "description": "One upright card, rotationCW 0, corners already TL/TR/BR/BL.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 7,
+    "capturedMs": 12,
+    "width": 1920,
+    "height": 1080,
+    "strideBytes": 7680,
+    "rgba8": {
+      "byteLength": 8294400,
+      "sha256": "88befbf16906389dc29b96b049750a5d27349ff91e1c759d8d34109e4833ea13"
+    },
+    "mode": "auto"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 7,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 1,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 200,
+            "y": 300
+          },
+          {
+            "x": 600,
+            "y": 300
+          },
+          {
+            "x": 600,
+            "y": 860
+          },
+          {
+            "x": 200,
+            "y": 860
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.9,
+        "priority": 1
+      }
+    ]
+  }
+}

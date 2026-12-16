@@ -1,0 +1,76 @@
+{
+  "case": "contradictory-batch",
+  "description": "NEGATIVE. Two footer reads disagree on the set code. Resolve abstains to choice.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 88,
+    "capturedMs": 80,
+    "width": 1280,
+    "height": 720,
+    "strideBytes": 5120,
+    "rgba8": {
+      "byteLength": 3686400,
+      "sha256": "7993f93f053e0065827b1d315ed089efc83e7bcad1fc908579467c71e086c0ca"
+    },
+    "mode": "auto"
+  },
+  "result": {
+    "epoch": 1,
+    "frameId": 88,
+    "reads": [
+      {
+        "stripId": 1,
+        "key": {
+          "epoch": 1,
+          "frameId": 88,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "text": "0236/259",
+        "confidence": 0.6,
+        "stage": "footer",
+        "provider": "cpu",
+        "conflicts": [
+          "0235/259"
+        ]
+      },
+      {
+        "stripId": 2,
+        "key": {
+          "epoch": 1,
+          "frameId": 88,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "text": "0235/259",
+        "confidence": 0.55,
+        "stage": "footer",
+        "provider": "cpu"
+      }
+    ],
+    "decisions": [
+      {
+        "kind": "choice",
+        "key": {
+          "epoch": 1,
+          "frameId": 88,
+          "regionId": 1,
+          "trackId": 1,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "title": "Field of the Dead",
+        "candidateIds": [
+          "uuid-fotd-emn",
+          "uuid-fotd-ema"
+        ],
+        "reason": "conflicting footer reads"
+      }
+    ]
+  }
+}

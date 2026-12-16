@@ -1,0 +1,22 @@
+{
+  "case": "bad-stride",
+  "description": "NEGATIVE. strideBytes (2000) != width*4 (2560). locate must return invalid_input.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 61,
+    "capturedMs": 66,
+    "width": 640,
+    "height": 480,
+    "strideBytes": 2000,
+    "rgba8": {
+      "byteLength": 960000,
+      "sha256": "3df54f85b95280d6ad77bd1704bef9c439acec915fca0be5b6bc98a46d49d41c"
+    },
+    "mode": "auto"
+  },
+  "expect": {
+    "ok": false,
+    "code": "invalid_input"
+  }
+}

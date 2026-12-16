@@ -1,0 +1,124 @@
+{
+  "case": "same-printing-twice",
+  "description": "Two physical copies of one printing. Quantity 2, one printingId, two tracks.",
+  "frame": {
+    "version": 1,
+    "epoch": 1,
+    "frameId": 40,
+    "capturedMs": 44,
+    "width": 1280,
+    "height": 720,
+    "strideBytes": 5120,
+    "rgba8": {
+      "byteLength": 3686400,
+      "sha256": "0fbedcd35c46a0f6ed3c7570a95c89342601ae485e4f136ffd9d05c85fe0d354"
+    },
+    "mode": "single"
+  },
+  "regions": {
+    "epoch": 1,
+    "frameId": 40,
+    "regions": [
+      {
+        "regionId": 1,
+        "trackId": 5,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 100,
+            "y": 100
+          },
+          {
+            "x": 380,
+            "y": 100
+          },
+          {
+            "x": 380,
+            "y": 500
+          },
+          {
+            "x": 100,
+            "y": 500
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.9,
+        "priority": 2
+      },
+      {
+        "regionId": 2,
+        "trackId": 6,
+        "generation": 1,
+        "corners": [
+          {
+            "x": 500,
+            "y": 100
+          },
+          {
+            "x": 780,
+            "y": 100
+          },
+          {
+            "x": 780,
+            "y": 500
+          },
+          {
+            "x": 500,
+            "y": 500
+          }
+        ],
+        "rotationCW": 0,
+        "layout": "standard",
+        "quality": 0.9,
+        "priority": 1
+      }
+    ]
+  },
+  "result": {
+    "epoch": 1,
+    "frameId": 40,
+    "decisions": [
+      {
+        "kind": "exact",
+        "key": {
+          "epoch": 1,
+          "frameId": 40,
+          "regionId": 1,
+          "trackId": 5,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "printing": {
+          "printingId": "uuid-ashnods-altar",
+          "set": "EMN",
+          "collector": "236",
+          "title": "Ashnod's Altar",
+          "proof": {}
+        },
+        "finish": "unknown",
+        "finishSource": "unknown"
+      },
+      {
+        "kind": "exact",
+        "key": {
+          "epoch": 1,
+          "frameId": 40,
+          "regionId": 2,
+          "trackId": 6,
+          "generation": 1,
+          "attemptId": 1
+        },
+        "printing": {
+          "printingId": "uuid-ashnods-altar",
+          "set": "EMN",
+          "collector": "236",
+          "title": "Ashnod's Altar",
+          "proof": {}
+        },
+        "finish": "unknown",
+        "finishSource": "unknown"
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cardscan.local/contracts/v1/metrics.schema.json",
+  "title": "Metrics (Host -> tray timeline and engine ABI)",
+  "description": "Append-only presentation timeline events and the engine ABI/capability descriptor. Recognition may not start its own clock; presentation start is labelled by the host from an independent source. No raw pixels in telemetry. All timings are ms on the same host monotonic clock.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["epoch", "frameId"],
+  "properties": {
+    "epoch": { "type": "integer", "minimum": 0 },
+    "frameId": { "type": "integer", "minimum": 0 },
+    "presentedMs": { "type": "number", "minimum": 0 },
+    "firstTitleMs": { "type": "number", "minimum": 0 },
+    "firstExactMs": { "type": "number", "minimum": 0 },
+    "firstPaintedReadyMs": { "type": "number", "minimum": 0 },
+    "sceneCompleteMs": { "type": "number", "minimum": 0 },
+    "stageMs": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
+    "copyBytes": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "droppedFrames": { "type": "integer", "minimum": 0 },
+    "device": { "type": "string" },
+    "buildId": { "type": "string" }
+  }
+}

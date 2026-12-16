@@ -1,0 +1,16 @@
+{
+  "contractVersion": 1,
+  "note": "Synthetic metadata fixtures. Binary buffers are placeholders, not real pixels. Regenerate with generate.mjs.",
+  "files": {
+    "ambiguous-swap.json": "a374598749f5a6bc33c289c775989db1e55db625d16e0cff2cbd72e1900b34f2",
+    "bad-stride.json": "6974d5c1c47fb18d629d30bccf010ec7eaae4aee7db53480b6c82310afb30e57",
+    "clipped-footer.json": "8321d2c2b00006f531f8e4511f896e3bae18b452b99d06c235bf82b066e2cd72",
+    "contradictory-batch.json": "e4f4e1fc159e3a69b20766173ab987df62485c36686824e791e4530f1a1f91b6",
+    "delayed-after-reset.json": "21599bc6ba0d938dafea5ac5d7ad85639bd49dfd4144c41f0e25d25be6cc0c44",
+    "duplicate-title.json": "094da7e037959438a09f69882ac875b68a47be98c62eee1db3554b8776ea086c",
+    "empty.json": "c44aca81488b87174a9d9a7de61e3b27f53c894206f3a97cc0af6e5675255d8c",
+    "one-upright.json": "f35874c433108b76304ce61789216325db2c6c5da554fda5b3a66820cd74923a",
+    "same-printing-twice.json": "4cea705d5486c38d2b56d9a807362f4ebd7dab6de0d303c1107f54e1a7eb6c51",
+    "three-mixed.json": "30610eb93a1c759da13ab41f1d69f647bbd72cebb044f3ce01ac176e213206e7"
+  }
+}
