@@ -207,6 +207,12 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     const regions = decodeRegions(located.value).map((region) => ({ ...region, bounds: boundsOf(region.corners) }));
     const jobs = queue.assign(frame, regions);
     if (!jobs.length) return null;
+    // How much the Rust locator actually saw and what the scheduler made of
+    // it, so a tray that came up short can be told apart from a locator that
+    // found nothing.
+    trace.located = regions.length;
+    trace.scheduled = jobs.length;
+    trace.layouts = regions.map((region) => region.layout);
 
     const timings = { detect_ms: Math.round(clock.now() - start), regions: [], rec_calls: 0 };
     const candidates = jobs.map(candidate);

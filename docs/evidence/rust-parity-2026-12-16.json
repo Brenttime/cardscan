@@ -1,0 +1,258 @@
+{
+  "origin": "http://127.0.0.1:18572",
+  "budgetMs": 90000,
+  "frames": {
+    "dec15": {
+      "controlRows": [
+        {
+          "title": "Ashnod's Altar",
+          "meta": "18 printings",
+          "choice": true,
+          "preview": true
+        },
+        {
+          "title": "Demonic Consultation",
+          "meta": "SLC \u00b7 #4",
+          "choice": false,
+          "preview": true
+        },
+        {
+          "title": "FIELD OF THE DEAD",
+          "meta": "7 printings",
+          "choice": true,
+          "preview": true
+        }
+      ],
+      "controlTray": "Scanned \u00b7 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC \u00b7 #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "candidateRows": [
+        {
+          "title": "ashnod s altar",
+          "meta": "18 printings",
+          "choice": true,
+          "preview": true
+        }
+      ],
+      "candidateTray": "Scanned \u00b7 1\nChoose printing\nashnod s altar\n18 printings\n1\nFoil",
+      "candidateTrace": {
+        "mode": "rust",
+        "buildId": "cardscan-bridge-0.1.0",
+        "abi": {
+          "contractVersion": 1,
+          "role": "bridge",
+          "engines": {
+            "vision": true,
+            "identity": true
+          },
+          "capabilities": [
+            "scalar",
+            "cpu"
+          ]
+        },
+        "epoch": 1,
+        "frameId": 2,
+        "located": 3,
+        "scheduled": 3,
+        "layouts": [
+          "standard",
+          "standard",
+          "standard"
+        ],
+        "keys": {
+          "issued": 1,
+          "applied": 1,
+          "stale": 0,
+          "mismatch": 0
+        },
+        "copies": {
+          "frameIn": 14745600,
+          "stripsOut": 0,
+          "rgbOut": 310176
+        },
+        "catalog": {
+          "charset": 18710,
+          "format": 1,
+          "names": 37452,
+          "printings": 104527
+        },
+        "decisions": [
+          {
+            "number": 2,
+            "regionId": 1,
+            "trackId": 2,
+            "generation": 0,
+            "attempt": 1,
+            "layout": "inset",
+            "rotation": 0,
+            "kind": "choice",
+            "proof": false,
+            "title": "ashnod s altar",
+            "candidates": 18,
+            "reason": "the footer does not name exactly one printing"
+          }
+        ]
+      },
+      "candidateMethods": {
+        "locate": {
+          "count": 1,
+          "ms": 20.42
+        },
+        "plan": {
+          "count": 1,
+          "ms": 0.26
+        },
+        "sample": {
+          "count": 1,
+          "ms": 11.53
+        },
+        "decode": {
+          "count": 6,
+          "ms": 0.19
+        },
+        "resolve": {
+          "count": 1,
+          "ms": 2.14
+        },
+        "recJs": {
+          "calls": 1,
+          "strips": 6,
+          "ms": 285.24
+        }
+      }
+    },
+    "multi": {
+      "controlRows": [
+        {
+          "title": "Ashnod's Altar",
+          "meta": "18 printings",
+          "choice": true,
+          "preview": true
+        },
+        {
+          "title": "FIELD OF THE DEAD",
+          "meta": "7 printings",
+          "choice": true,
+          "preview": true
+        },
+        {
+          "title": "Demonic Consultation",
+          "meta": "SLC \u00b7 #4",
+          "choice": false,
+          "preview": true
+        }
+      ],
+      "controlTray": "Scanned \u00b7 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC \u00b7 #4\nSecret Lair Countdown\n1\nFoil",
+      "candidateRows": [],
+      "candidateTray": "Scanned \u00b7 0\nScanned cards land here with their value.",
+      "candidateTrace": {
+        "mode": "rust",
+        "buildId": "cardscan-bridge-0.1.0",
+        "abi": {
+          "contractVersion": 1,
+          "role": "bridge",
+          "engines": {
+            "vision": true,
+            "identity": true
+          },
+          "capabilities": [
+            "scalar",
+            "cpu"
+          ]
+        },
+        "epoch": 1,
+        "frameId": 2,
+        "located": 3,
+        "scheduled": 3,
+        "layouts": [
+          "standard",
+          "standard",
+          "standard"
+        ],
+        "keys": {
+          "issued": 1,
+          "applied": 1,
+          "stale": 0,
+          "mismatch": 0
+        },
+        "copies": {
+          "frameIn": 14745600,
+          "stripsOut": 0,
+          "rgbOut": 227376
+        },
+        "catalog": {
+          "charset": 18710,
+          "format": 1,
+          "names": 37452,
+          "printings": 104527
+        },
+        "decisions": [
+          {
+            "number": 2,
+            "regionId": 1,
+            "trackId": 2,
+            "generation": 0,
+            "attempt": 1,
+            "layout": "paper",
+            "rotation": 0,
+            "kind": "miss",
+            "proof": false,
+            "reason": "a title read was only named by a confusion fold"
+          }
+        ]
+      },
+      "candidateMethods": {
+        "locate": {
+          "count": 1,
+          "ms": 20.55
+        },
+        "plan": {
+          "count": 1,
+          "ms": 0.28
+        },
+        "sample": {
+          "count": 1,
+          "ms": 8.75
+        },
+        "decode": {
+          "count": 6,
+          "ms": 0.27
+        },
+        "resolve": {
+          "count": 1,
+          "ms": 177.81
+        },
+        "recJs": {
+          "calls": 1,
+          "strips": 6,
+          "ms": 255.01
+        }
+      }
+    },
+    "final": {
+      "controlRows": [
+        {
+          "title": "Ashnod's Altar",
+          "meta": "18 printings",
+          "choice": true,
+          "preview": true
+        },
+        {
+          "title": "Demonic Consultation",
+          "meta": "SLC \u00b7 #4",
+          "choice": false,
+          "preview": true
+        },
+        {
+          "title": "FIELD OF THE DEAD",
+          "meta": "7 printings",
+          "choice": true,
+          "preview": true
+        }
+      ],
+      "controlTray": "Scanned \u00b7 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC \u00b7 #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "candidateRows": [],
+      "candidateTray": "Scanned \u00b7 0\nScanned cards land here with their value.",
+      "candidateTrace": null,
+      "candidateMethods": null
+    }
+  }
+}

@@ -47,7 +47,11 @@ const FRAMES = process.env.SCANCAN_FRAMES
 const KEYS = { vision: 'scan.engine.vision', identity: 'scan.engine.identity' };
 const RUST = { [KEYS.vision]: 'rust', [KEYS.identity]: 'rust' };
 /** How long one cell is allowed to run its auto loop before we read the tray. */
-const CELL_BUDGET_MS = Number(process.env.SCANCAN_CELL_MS || 45000);
+const CELL_BUDGET_MS = Number(process.env.SCANCAN_CELL_MS || 90000);
+/** At least this long, so a slow first pass is not read as a short tray. */
+const MIN_CELL_MS = Number(process.env.SCANCAN_MIN_MS || 40000);
+/** This long without a new row, the tray is considered settled. */
+const QUIET_MS = Number(process.env.SCANCAN_QUIET_MS || 10000);
 
 /** Fail the run rather than skip it: a missing fixture is a blocked gate. */
 function requireFrames() {
@@ -134,12 +138,23 @@ async function runCell(browser, dataUrl, switches, label) {
     const f = page.frameLocator('#app');
     const shutter = f.locator('.fs-shutter');
     await f.locator('.fs-shutter:enabled').click({ timeout: 240000 });
+    // The auto loop reads one region per pass and keeps going, so the tray is
+    // scored after it has gone quiet, not after the first row: a candidate that
+    // is merely slower must not be mistaken for one that lost cards.
     const started = Date.now();
     let rows = [];
+    let quietSince = null;
     while (Date.now() - started < CELL_BUDGET_MS) {
-      await page.waitForTimeout(2500);
-      rows = await readRows(f);
-      if (rows.length >= 1 && Date.now() - started > 15000) break;
+      await page.waitForTimeout(2000);
+      const seen = await readRows(f);
+      if (seen.length !== rows.length) {
+        rows = seen;
+        quietSince = Date.now();
+      } else {
+        quietSince ??= Date.now();
+      }
+      const elapsed = Date.now() - started;
+      if (quietSince && elapsed - quietSince >= QUIET_MS && elapsed >= MIN_CELL_MS) break;
     }
     const child = page.frames().find((fr) => fr !== page.mainFrame());
     const trace = child ? await child.evaluate(() => window.__scanEngineTrace ?? null).catch(() => null) : null;
