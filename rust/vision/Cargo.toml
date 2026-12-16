@@ -18,6 +18,9 @@ crate-type = ["rlib"]
 
 [features]
 default = []
+# Test-only intermediate-value dumps for JS parity comparison (lane A
+# harnesses). Never enabled in the bridge or WASM builds.
+parity-dump = []
 # Lanes are independent manifests: no workspace inheritance, no shared lockfile.
 [lints.rust]
 unsafe_code = "forbid"

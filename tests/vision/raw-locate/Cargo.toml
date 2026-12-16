@@ -11,7 +11,17 @@ publish = false
 description = "Test-only harness exercising lane-A locate/orient/sample on a real frame."
 
 [dependencies]
-cardscan-vision = { path = "../../../rust/vision" }
+# parity-dump needs the detector's intermediate stages; the feature is
+# test-only and never enabled in the bridge or WASM builds.
+cardscan-vision = { path = "../../../rust/vision", features = ["parity-dump"] }
+
+[[bin]]
+name = "cardscan-vision-raw-locate"
+path = "src/main.rs"
+
+[[bin]]
+name = "cardscan-vision-parity-dump"
+path = "src/parity-dump.rs"
 
 [profile.release]
 opt-level = 2
