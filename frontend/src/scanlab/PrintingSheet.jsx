@@ -43,7 +43,9 @@ export default function PrintingSheet({ opened, onPick, onClose, t }) {
         onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }} onClick={(e) => e.stopPropagation()}>
         <div className="fs-sheet-head">
           <div>
-            <div className="fs-tray-title">{options?.find((c) => !c.unavailable)?.name || opened.card.name}</div>
+            <div className="fs-tray-title">
+              {options?.find((c) => !c.unavailable)?.name || opened.card.name || t('fastscan.nameUnavailable')}
+            </div>
             <div className="fs-card-meta">{label}{options ? ` · ${options.length}` : ''}</div>
           </div>
           <button type="button" className="fs-ghost" autoFocus onClick={onClose} aria-label={t('fastscan.dismiss')}><X size={16} /></button>

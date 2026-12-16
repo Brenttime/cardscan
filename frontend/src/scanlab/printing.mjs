@@ -13,8 +13,15 @@ export function labChoiceHits(results) {
     });
     if (choose.some((c) => !c?.scryfall_id || !c.set_id || c.number == null)) continue;
     // A row has a stable presence key but NO printing, price, foil or art.
+    // Its name is metadata or the camera's own read, never a normalized
+    // guess: the catalog's name when the candidates carried one, otherwise the
+    // title the title band actually read (`title_read`, the same field the
+    // control's picker names a card with). The engine's normalized title is
+    // what the proof was checked against, not a spelling anyone printed, so it
+    // is never shown as a card's name; with neither source the row stays
+    // unnamed until metadata arrives, and says so.
     const names = new Set(r.choices.map((c) => c.name));
-    const name = (names.size === 1 && r.choices[0].name) || r.title;
+    const name = (names.size === 1 && r.choices[0].name) || r.title_read || null;
     const card = { id: choiceKey(choose.map((c) => c.id)), name };
     hits.push({ ...r, choose, card });
   }
