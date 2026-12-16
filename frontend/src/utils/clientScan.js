@@ -305,7 +305,11 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null, re
     lap('worker_read_ms');
     if (import.meta.env?.SCAN_LAB) {
       const engineTrace = answer.out?.timings?.engine;
-      if (engineTrace && (engineTrace.mode !== 'rust' || (engineTrace.keys?.issued ?? 0) > 0)) {
+      // A trace is kept for every pass that examined something or refused an
+      // engine call, so a pass that came up empty is explainable from the
+      // evidence; a pass with nothing to read leaves the last real one.
+      const examined = (engineTrace?.keys?.issued ?? 0) > 0 || (engineTrace?.jobs?.length ?? 0) > 0;
+      if (engineTrace && (engineTrace.mode !== 'rust' || examined)) {
         globalThis.__scanEngineTrace = engineTrace;
       }
     }
