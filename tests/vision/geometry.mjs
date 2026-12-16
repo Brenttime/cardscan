@@ -24,8 +24,9 @@ import { existsSync } from 'node:fs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // The shared v1 fixtures live with lane C (contracts/). Resolve them from an
-// override, the sibling platform worktree, or a local contracts/ drop; skip the
-// fixture-dependent cases when none is present so this suite stays runnable.
+// override, the sibling platform worktree, or a local contracts/ drop.
+// Missing fixtures FAIL acceptance: a contract test that silently skips is a
+// contract test that never ran.
 const candidates = [
   process.env.CARDSCAN_CONTRACTS_DIR,
   join(here, '../../cardscan-platform/contracts/v1/fixtures'),
@@ -33,26 +34,33 @@ const candidates = [
   join(here, '../../../cardscan-platform/contracts/v1/fixtures'),
 ].filter(Boolean);
 const fixtures = candidates.find((d) => existsSync(join(d, 'MANIFEST.json'))) ?? null;
-const load = (name) => JSON.parse(readFileSync(join(fixtures, name), 'utf8'));
-const haveFixtures = fixtures !== null;
+const load = (name) => {
+  if (fixtures === null) {
+    throw new Error(
+      `contracts/v1 fixtures not found (checked: ${candidates.join(', ')}); ` +
+      'acceptance REQUIRES them — set CARDSCAN_CONTRACTS_DIR',
+    );
+  }
+  return JSON.parse(readFileSync(join(fixtures, name), 'utf8'));
+};
 
 test('contract version is v1', () => {
   assert.equal(CONTRACT_VERSION, 1);
 });
 
-test('bad-stride fixture is rejected as invalid_input', { skip: haveFixtures ? false : 'contracts/v1 fixtures not found' }, () => {
+test('bad-stride fixture is rejected as invalid_input', () => {
   const fx = load('bad-stride.json');
   assert.equal(fx.case, 'bad-stride');
   assert.equal(validateFrame(fx.frame), OutcomeCode.InvalidInput);
 });
 
-test('empty fixture frame passes validation', { skip: haveFixtures ? false : 'contracts/v1 fixtures not found' }, () => {
+test('empty fixture frame passes validation', () => {
   const fx = load('empty.json');
   assert.equal(validateFrame(fx.frame), null);
   assert.deepEqual(fx.regions.regions, []);
 });
 
-test('default engine reports unsupported without a backend', { skip: haveFixtures ? false : 'contracts/v1 fixtures not found' }, () => {
+test('default engine reports unsupported without a backend', () => {
   const fx = load('empty.json');
   const out = locate(fx.frame, 'auto');
   // empty.json's rgba8 is a placeholder descriptor, not a real buffer, so the
@@ -65,7 +73,7 @@ test('default engine reports unsupported without a backend', { skip: haveFixture
   );
 });
 
-test('sample with no backend never fabricates strips', { skip: haveFixtures ? false : 'contracts/v1 fixtures not found' }, () => {
+test('sample with no backend never fabricates strips', () => {
   const out = sample(load('empty.json').frame, []);
   assert.equal(out.ok, false);
 });
@@ -221,13 +229,15 @@ test('decodeStripMetadata round-trips identity, geometry and validity', () => {
   assert.equal(meta[0].valid, false);
 });
 
-test('sample with a stub backend returns metadata strips, never fabricated pixels', () => {
+test('sample without pixel transport is unsupported, never empty-strip success', () => {
   const frame = realFrame();
   const backend = {
     locate: () => encodeRegions([]),
     sample: () => encodeStripMetadataStream([
       { stripId: 1, key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 }, treatment: 0, width: 640, height: 48, valid: true },
     ]),
+    // No stripRgb: the metadata codec never carries pixels, so sampling cannot
+    // succeed and must say so.
   };
   const engine = createVisionEngine(backend);
   const out = engine.sample(frame, [{
@@ -239,13 +249,108 @@ test('sample with a stub backend returns metadata strips, never fabricated pixel
     outHeight: 48,
     required: true,
   }]);
+  assert.equal(out.ok, false);
+  assert.equal(out.code, OutcomeCode.Unsupported);
+  assert.equal(out.key, 'vision-backend-strip-transport');
+});
+
+test('sample with a stub backend returns contract-shaped strips with real pixels', () => {
+  const frame = realFrame();
+  const pixels = new Uint8Array(640 * 48 * 3).fill(7);
+  const backend = {
+    locate: () => encodeRegions([]),
+    sample: () => encodeStripMetadataStream([
+      { stripId: 1, key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 }, treatment: 0, width: 640, height: 48, valid: true },
+      { stripId: 2, key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 }, treatment: 1, width: 640, height: 48, valid: false },
+    ]),
+    stripRgb: (i) => (i === 0 ? pixels : new Uint8Array(0)),
+  };
+  const engine = createVisionEngine(backend);
+  const req = (stripId, treatment) => ({
+    stripId,
+    key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 },
+    rect: { x: 0, y: 0, w: 1, h: 0.1 },
+    treatment,
+    outWidth: 640,
+    outHeight: 48,
+    required: true,
+  });
+  const out = engine.sample(frame, [req(1, 'title'), req(2, 'footer')]);
   assert.equal(out.ok, true);
-  assert.equal(out.value.strips.length, 1);
-  assert.equal(out.value.strips[0].width, 640);
-  assert.equal(out.value.strips[0].height, 48);
-  assert.equal(out.value.strips[0].valid, true);
-  // Pixel buffers are bridge-transferred; the adapter must not invent them.
-  assert.equal(out.value.strips[0].rgb8.byteLength, 0);
+  assert.equal(out.value.strips.length, 2, 'an invalid strip is never silently dropped');
+  const [a, b] = out.value.strips;
+  assert.deepEqual(Object.keys(a).sort(), ['height', 'inBounds', 'key', 'rgb8', 'stripId', 'valid', 'width']);
+  assert.equal(a.width, 640);
+  assert.equal(a.height, 48);
+  assert.equal(a.valid, true);
+  assert.equal(a.rgb8.byteLength, 640 * 48 * 3);
+  assert.equal(a.rgb8[0], 7);
+  assert.equal(b.valid, false, 'an out-of-bounds band stays visible as valid=false');
+  assert.equal(b.rgb8.byteLength, 0, 'no in-bounds pixels exist to carry');
+});
+
+test('a valid strip with missing or wrong-sized pixels is an internal failure', () => {
+  const frame = realFrame();
+  const mk = (pixels) => {
+    const backend = {
+      locate: () => encodeRegions([]),
+      sample: () => encodeStripMetadataStream([
+        { stripId: 1, key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 }, treatment: 0, width: 640, height: 48, valid: true },
+      ]),
+      stripRgb: () => pixels,
+    };
+    return createVisionEngine(backend).sample(frame, [{
+      stripId: 1,
+      key: { epoch: 1, frameId: 9, regionId: 0, trackId: 0, generation: 0, attemptId: 0 },
+      rect: { x: 0, y: 0, w: 1, h: 0.1 },
+      treatment: 'title',
+      outWidth: 640,
+      outHeight: 48,
+      required: true,
+    }]);
+  };
+  const empty = mk(new Uint8Array(0));
+  assert.equal(empty.ok, false, 'success with empty rgb8 is forbidden');
+  assert.equal(empty.code, OutcomeCode.Internal);
+  assert.equal(empty.key, 'strip:1:missing-pixels');
+  const short = mk(new Uint8Array(640 * 48 * 3 - 1));
+  assert.equal(short.ok, false);
+  assert.equal(short.key, 'strip:1:missing-pixels');
+});
+
+test('encodeRequests rejects a rect outside [0,1]', () => {
+  const req = {
+    stripId: 1,
+    key: { epoch: 1, frameId: 2, regionId: 3, trackId: 4, generation: 5, attemptId: 6 },
+    rect: { x: 0.5, y: 0.9, w: 0.9, h: 0.2 },
+    treatment: 'title',
+    outWidth: 640,
+    outHeight: 48,
+    required: true,
+  };
+  assert.throws(() => encodeRequests([req]), TypeError);
+});
+
+test('encodeRequests rejects a missing key or treatment', () => {
+  const key = { epoch: 1, frameId: 2, regionId: 3, trackId: 4, generation: 5, attemptId: 6 };
+  const base = {
+    stripId: 1,
+    rect: { x: 0, y: 0, w: 1, h: 0.1 },
+    treatment: 'title',
+    outWidth: 640,
+    outHeight: 48,
+    required: true,
+  };
+  // Missing key.
+  assert.throws(() => encodeRequests([base]), TypeError);
+  // Missing treatment.
+  const { treatment, ...withoutTreatment } = { ...base, key };
+  assert.throws(() => encodeRequests([withoutTreatment]), TypeError);
+  // Missing rect.
+  const { rect, ...withoutRect } = { ...base, key };
+  assert.throws(() => encodeRequests([withoutRect]), TypeError);
+  // A fully valid request does not throw.
+  encodeRequests([{ ...base, key }]);
 });
 
 test('sample with a non-array requests is invalid_input, not unsupported', () => {
@@ -262,7 +367,7 @@ test('sample with a malformed request is invalid_input', () => {
   assert.equal(out.code, OutcomeCode.InvalidInput);
 });
 
-test('clipped-footer fixture describes an invalid required strip', { skip: haveFixtures ? false : 'contracts/v1 fixtures not found' }, () => {
+test('clipped-footer fixture describes an invalid required strip', () => {
   const fx = load('clipped-footer.json');
   // The fixture's expected strip is out of bounds and invalid; the adapter must
   // surface validity rather than silently treating it as good evidence.

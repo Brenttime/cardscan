@@ -103,12 +103,16 @@ function putI32(a, v, o) { new DataView(a.buffer, a.byteOffset).setInt32(o, v | 
  *
  * The backend is the (lane-C owned) wasm bridge: it must expose synchronous
  * `locate(bytes) -> bytes` and `sample(bytes) -> bytes` speaking the codec
- * above. Passing no backend yields `unsupported` outcomes, never a fake value.
+ * above, plus `stripRgb(index) -> Uint8Array | null` for the packed RGB8
+ * pixels of the strip at that index (the metadata stream never carries
+ * pixels; they travel out-of-band by transfer, per contracts/v1). Passing no
+ * backend yields `unsupported` outcomes, never a fake value.
  *
- * @param {{locate?:Function, sample?:Function}} [backend]
+ * @param {{locate?:Function, sample?:Function, stripRgb?:Function}} [backend]
  */
 export function createVisionEngine(backend) {
   const have = backend && typeof backend.locate === 'function';
+  const havePixels = backend && typeof backend.stripRgb === 'function';
 
   function locate(frame, mode) {
     const bad = validateFrame(frame);
@@ -141,17 +145,60 @@ export function createVisionEngine(backend) {
       // A malformed request is a caller error, surfaced as invalid_input.
       return err(OutcomeCode.InvalidInput, String(e && e.message ? e.message : e));
     }
+    // Packed RGB8 pixels travel out-of-band (contracts/v1: buffers move by
+    // transfer, never inside the metadata stream). Without the pixel
+    // transport this engine cannot sample at all, and says so instead of
+    // fabricating strips.
+    if (!havePixels) return err(OutcomeCode.Unsupported, 'vision-backend-strip-transport');
+    let outBytes;
     try {
-      const outBytes = backend.sample(frame.rgba8, {
+      outBytes = backend.sample(frame.rgba8, {
         version: frame.version, epoch: frame.epoch, frameId: frame.frameId,
         capturedMs: frame.capturedMs, width: frame.width, height: frame.height,
         strideBytes: frame.strideBytes, requests, requestsBytes,
       });
-      const strips = decodeStrips(outBytes);
-      return ok({ epoch: frame.epoch, frameId: frame.frameId, strips });
     } catch (e) {
       return err(OutcomeCode.Internal, String(e && e.message ? e.message : e));
     }
+    let meta;
+    try {
+      meta = decodeStripMetadata(outBytes);
+    } catch (e) {
+      return err(OutcomeCode.Internal, String(e && e.message ? e.message : e));
+    }
+    // Rehydrate the contract Strip shape. A strip that claims to be valid but
+    // arrives without its exact pixel payload is an internal failure, never a
+    // success with empty rgb8. An out-of-bounds strip stays in the list with
+    // valid=false (it vetoes the attempt; it is never silently dropped), and
+    // its rgb8 is empty because no in-bounds pixels exist.
+    const strips = [];
+    for (let i = 0; i < meta.length; i += 1) {
+      const m = meta[i];
+      let rgb8 = new Uint8Array(0);
+      if (m.valid) {
+        const expected = m.width * m.height * 3;
+        let pixels = null;
+        try {
+          pixels = backend.stripRgb(i);
+        } catch (e) {
+          return err(OutcomeCode.Internal, `strip:${m.stripId}:transport:${e && e.message ? e.message : e}`);
+        }
+        if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expected) {
+          return err(OutcomeCode.Internal, `strip:${m.stripId}:missing-pixels`);
+        }
+        rgb8 = pixels;
+      }
+      strips.push({
+        stripId: m.stripId,
+        key: m.key,
+        width: m.width,
+        height: m.height,
+        rgb8,
+        valid: m.valid,
+        inBounds: m.valid,
+      });
+    }
+    return ok({ epoch: frame.epoch, frameId: frame.frameId, strips });
   }
 
   return { contractVersion: CONTRACT_VERSION, role: 'vision', locate, sample };
@@ -196,6 +243,14 @@ const u32 = (v) => {
   return v;
 };
 
+/** Integer in [0, max], for the contract's identifier fields. */
+function ident(v, name) {
+  if (!Number.isSafeInteger(v) || v < 0) {
+    throw new TypeError(`${name} must be a non-negative safe integer, got ${v}`);
+  }
+  return v;
+}
+
 /** Encode v1 StripRequest[] into the lane-A request codec. Throws on bad shape. */
 export function encodeRequests(requests) {
   if (!Array.isArray(requests)) throw new TypeError('requests must be an array');
@@ -208,23 +263,55 @@ export function encodeRequests(requests) {
   pushU32(requests.length);
   for (const r of requests) {
     if (!r || typeof r !== 'object') throw new TypeError('request must be an object');
-    const k = r.key ?? {};
+    // Validate the full v1 StripRequest shape before any byte is encoded: a
+    // silent coercion here would let a malformed strip reach the rlib and
+    // come back as a plausible-looking wrong answer.
+    const k = r.key;
+    if (!k || typeof k !== 'object') throw new TypeError('request.key must be an object');
+    ident(k.epoch, 'key.epoch');
+    ident(k.frameId, 'key.frameId');
+    ident(k.regionId, 'key.regionId');
+    ident(k.trackId, 'key.trackId');
+    ident(k.generation, 'key.generation');
+    ident(k.attemptId, 'key.attemptId');
+    if (typeof r.treatment !== 'string' || r.treatment.length < 1) {
+      throw new TypeError('request.treatment must be a non-empty string');
+    }
+    if (!Number.isSafeInteger(r.outWidth) || r.outWidth < 1) {
+      throw new TypeError(`request.outWidth must be a positive integer, got ${r.outWidth}`);
+    }
+    if (!Number.isSafeInteger(r.outHeight) || r.outHeight < 1) {
+      throw new TypeError(`request.outHeight must be a positive integer, got ${r.outHeight}`);
+    }
+    if (typeof r.required !== 'boolean') {
+      throw new TypeError(`request.required must be a boolean, got ${r.required}`);
+    }
+    const rect = r.rect;
+    if (!rect || typeof rect !== 'object') throw new TypeError('request.rect must be an object');
+    const { x, y, w, h } = rect;
+    if (![x, y, w, h].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new TypeError('request.rect fields must be finite numbers');
+    }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 || y + h > 1) {
+      throw new TypeError(`request.rect must lie in [0,1]: ${JSON.stringify(rect)}`);
+    }
     pushU32(u32(r.stripId ?? 0));
-    pushU64(BigInt(k.epoch ?? 0));
-    pushU64(BigInt(k.frameId ?? 0));
-    pushU32(u32(k.regionId ?? 0));
-    pushU64(BigInt(k.trackId ?? 0));
-    pushU64(BigInt(k.generation ?? 0));
-    pushU32(u32(k.attemptId ?? 0));
+    pushU64(BigInt(k.epoch));
+    pushU64(BigInt(k.frameId));
+    pushU32(u32(k.regionId));
+    pushU64(BigInt(k.trackId));
+    pushU64(BigInt(k.generation));
+    pushU32(u32(k.attemptId));
     for (const p of requestQuad(r)) { pushF32(p.x); pushF32(p.y); }
-    const rect = r.rect ?? {};
     // v1 { x, y, w, h } -> rlib [ x0, x1, y0, y1 ].
-    pushF32(Number(rect.x) || 0);
-    pushF32((Number(rect.x) || 0) + (Number(rect.w) || 0));
-    pushF32(Number(rect.y) || 0);
-    pushF32((Number(rect.y) || 0) + (Number(rect.h) || 0));
+    pushF32(x);
+    pushF32(x + w);
+    pushF32(y);
+    pushF32(y + h);
     pushU8(treatmentWire(r.treatment));
-    pushU32(u32(r.outHeight ?? 0));
+    // The rlib derives the strip width from the rect aspect and outHeight;
+    // outWidth is the contract's declared value and is echoed by the bridge.
+    pushU32(u32(r.outHeight));
   }
   return Uint8Array.from(bytes);
 }
@@ -283,26 +370,6 @@ export function decodeRegions(bytes) {
     regions.push({ regionId, trackId, generation, corners, rotationCW, layout, quality, priority });
   }
   return regions;
-}
-
-function decodeStrips(bytes) {
-  // The lane-A strip-metadata codec carries identity, geometry and validity but
-  // NOT the RGB8 pixels (codec.rs: "Pixel buffers travel separately"). The
-  // bridge (lane C) attaches rgb8/inBounds to each record by transfer; until
-  // then the adapter surfaces the metadata and leaves the pixel buffers empty
-  // rather than fabricating them.
-  if (!(bytes instanceof Uint8Array)) throw new Error('strips: missing buffer');
-  const meta = decodeStripMetadata(bytes);
-  return meta.map((m) => ({
-    stripId: m.stripId,
-    key: m.key,
-    width: m.width,
-    height: m.height,
-    rgb8: new Uint8Array(0),
-    valid: m.valid,
-    inBounds: m.valid,
-    treatment: m.treatment,
-  }));
 }
 
 // Named exports required by the plan: locate(frame, mode) and sample(frame,
