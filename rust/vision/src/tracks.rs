@@ -14,6 +14,17 @@ use crate::regions::Region;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct TrackId(pub u64);
 
+/// Association gate: a prior place closer than this (in units of the shorter
+/// card side) is a candidate for the same physical place. Port of the
+/// `distance < 0.5` gate in `ownership.mjs::associate`.
+const GATE: f32 = 0.5;
+
+/// A multi-candidate region is only matched when its best candidate is this
+/// many times closer than the runner-up. Below the ratio the ownership is
+/// contested and reported [`Association::Ambiguous`] instead of being forced
+/// onto one prior identity.
+const DECISIVE_RATIO: f32 = 1.5;
+
 /// A normalized interior signature of a region (8x8 luma patches), used to
 /// tell a moved card from a swap in the same sleeve.
 fn signature(frame: &FrameView<'_>, region: &Region) -> Vec<f32> {
@@ -115,59 +126,111 @@ impl RegionTracker {
 
     /// Associate `regions` with tracks, returning one [`Association`] per input
     /// region (same order). Consumes no identity beyond place geometry.
+    ///
+    /// Matching rules (port of `ownership.mjs::associate`, tightened):
+    ///
+    /// * a region with no prior place within [`GATE`] opens a fresh track;
+    /// * a region with exactly one prior place within [`GATE`] matches it, when
+    ///   the global greedy assignment (smallest distance first, one-to-one)
+    ///   also selects it;
+    /// * a region with several candidate places is matched only when its best
+    ///   candidate is decisively closer than the runner-up (by more than
+    ///   [`DECISIVE_RATIO`]); otherwise the result is [`Association::Ambiguous`]
+    ///   and the observation updates *nothing* — no track place, no signature,
+    ///   no identity. A contested place must never leak a prior identity into
+    ///   a new card (or vice versa), so the host sees `Ambiguous` and must not
+    ///   inherit identity or a manual selection.
     pub fn assign(&mut self, frame: &FrameView<'_>, regions: &[Region]) -> Vec<Association> {
         let places: Vec<Place> = regions.iter().map(|r| place_of(frame, r)).collect();
-        let mut sigs: Vec<Vec<f32>> = regions.iter().map(|r| signature(frame, r)).collect();
+        let sigs: Vec<Vec<f32>> = regions.iter().map(|r| signature(frame, r)).collect();
 
-        // Greedy one-to-one matching by place distance, smallest first.
-        let mut candidates: Vec<(f32, usize, usize)> = vec![];
+        // All candidate edges inside the gate, smallest distance first; ties
+        // break on (track, region) index so the result is deterministic.
+        let mut edges: Vec<(f32, usize, usize)> = vec![];
         for (ti, track) in self.tracks.iter().enumerate() {
             for (ri, place) in places.iter().enumerate() {
                 let d = place_distance(track.place, *place, 0);
-                if d < 0.5 {
-                    candidates.push((d, ti, ri));
+                if d < GATE {
+                    edges.push((d, ti, ri));
                 }
             }
         }
-        candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        edges.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
 
+        // Per-region candidate lists, already distance-sorted.
+        let mut cands: Vec<Vec<(f32, usize)>> = vec![Vec::new(); regions.len()];
+        for &(d, ti, ri) in &edges {
+            cands[ri].push((d, ti));
+        }
+
+        // Greedy one-to-one matching by place distance, smallest first.
         let mut used_track = vec![false; self.tracks.len()];
         let mut used_region = vec![false; regions.len()];
-        let mut match_of = vec![None::<(usize, usize)>; regions.len()];
-        for &(d, ti, ri) in &candidates {
+        let mut match_of = vec![None::<usize>; regions.len()];
+        for &(_, ti, ri) in &edges {
             if used_track[ti] || used_region[ri] {
                 continue;
             }
             used_track[ti] = true;
             used_region[ri] = true;
-            match_of[ri] = Some((ti, d as usize));
+            match_of[ri] = Some(ti);
         }
 
         let mut result = vec![Association::Ambiguous; regions.len()];
-        for (ri, slot) in match_of.iter().enumerate() {
-            if let Some((ti, _)) = slot {
-                let id = self.tracks[*ti].id;
-                self.tracks[*ti].place = places[ri];
-                self.tracks[*ti].signature = std::mem::take(&mut sigs[ri]);
-                self.tracks[*ti].missed = 0;
-                result[ri] = Association::Matched(id);
-            } else {
-                self.serial += 1;
-                let id = TrackId(self.serial);
-                self.tracks.push(Track {
-                    id,
-                    place: places[ri],
-                    signature: sigs[ri].clone(),
-                    missed: 0,
-                });
-                result[ri] = Association::New(id);
+        let mut matched = vec![false; self.tracks.len()];
+        let initial_tracks = self.tracks.len();
+        for (ri, candidates) in cands.iter().enumerate() {
+            match candidates.as_slice() {
+                [] => {
+                    // No prior place within the gate: a fresh place.
+                    self.serial += 1;
+                    let id = TrackId(self.serial);
+                    self.tracks.push(Track {
+                        id,
+                        place: places[ri],
+                        signature: sigs[ri].clone(),
+                        missed: 0,
+                    });
+                    matched.push(false);
+                    result[ri] = Association::New(id);
+                }
+                [(..)] => {
+                    // Exactly one candidate: decisive by definition.
+                    self.decide(ri, match_of[ri], &places, &sigs, &mut result, &mut matched);
+                }
+                many => {
+                    // Several candidates inside the gate: matched only when the
+                    // best is decisively closer than the runner-up; otherwise
+                    // explicitly ambiguous with no state update at all.
+                    let best = many[0].0;
+                    let second = many[1].0;
+                    if second > best * DECISIVE_RATIO {
+                        self.decide(
+                            ri,
+                            match_of[ri],
+                            &places,
+                            &sigs,
+                            &mut result,
+                            &mut matched,
+                        );
+                    } else {
+                        result[ri] = Association::Ambiguous;
+                    }
+                }
             }
         }
 
-        // Age out tracks that were not seen this frame; drop after 3 misses.
-        let mut keep: Vec<Track> = Vec::with_capacity(self.tracks.len());
+        // Age out tracks that were not matched this frame; drop after 3 misses.
+        // Tracks opened in this frame count as seen (a birth is not a miss).
+        let total = self.tracks.len();
+        let mut keep: Vec<Track> = Vec::with_capacity(total);
         for (i, mut track) in std::mem::take(&mut self.tracks).into_iter().enumerate() {
-            let seen = used_track.get(i).copied().unwrap_or(false);
+            let seen = if i < initial_tracks { matched[i] } else { true };
             if seen {
                 keep.push(track);
             } else {
@@ -179,6 +242,39 @@ impl RegionTracker {
         }
         self.tracks = keep;
         result
+    }
+
+    /// Apply the greedy decision for region `ri`: match the assigned track, or
+    /// open a fresh one when the greedy assignment gave the place elsewhere.
+    fn decide(
+        &mut self,
+        ri: usize,
+        assigned: Option<usize>,
+        places: &[Place],
+        sigs: &[Vec<f32>],
+        result: &mut [Association],
+        matched: &mut Vec<bool>,
+    ) {
+        if let Some(ti) = assigned {
+            let id = self.tracks[ti].id;
+            self.tracks[ti].place = places[ri];
+            // clone_from reuses the track's existing allocation when it can.
+            self.tracks[ti].signature.clone_from(&sigs[ri]);
+            self.tracks[ti].missed = 0;
+            matched[ti] = true;
+            result[ri] = Association::Matched(id);
+        } else {
+            self.serial += 1;
+            let id = TrackId(self.serial);
+            self.tracks.push(Track {
+                id,
+                place: places[ri],
+                signature: sigs[ri].clone(),
+                missed: 0,
+            });
+            matched.push(false);
+            result[ri] = Association::New(id);
+        }
     }
 
     /// Number of live tracks.
@@ -280,6 +376,78 @@ mod tests {
         // Jump across the frame: too far to be the same place.
         let moved = tracker.assign(&frame, &[region_at(450.0, 350.0, 0)]);
         assert!(matches!(moved[0], Association::New(_)));
+    }
+
+    #[test]
+    fn a_contested_place_reports_ambiguous_and_updates_nothing() {
+        let data = vec![0u8; 640 * 480 * 4];
+        let frame = crate::FrameView::try_new(meta(640, 480), &data).unwrap();
+        let mut tracker = RegionTracker::new();
+        // Two tracks, close enough that a region between them has candidates
+        // for both (verified by the assertion below on the next frame).
+        let first = tracker.assign(
+            &frame,
+            &[region_at(50.0, 50.0, 0), region_at(90.0, 60.0, 1)],
+        );
+        assert!(matches!(first[0], Association::New(_)));
+        assert!(matches!(first[1], Association::New(_)));
+        // A region exactly between the two places: neither prior place wins
+        // decisively, so identity must not be inherited.
+        let contested = tracker.assign(&frame, &[region_at(67.0, 54.0, 0)]);
+        assert_eq!(
+            contested[0],
+            Association::Ambiguous,
+            "a place equidistant from two tracks is contested"
+        );
+        // The contested observation must not create or update a track.
+        assert_eq!(tracker.len(), 2);
+        // A later, clean observation still matches the original track: the
+        // contested frame did not leak identity anywhere.
+        let Association::New(id) = first[0] else {
+            panic!("expected a fresh track");
+        };
+        let clear = tracker.assign(&frame, &[region_at(50.0, 50.0, 0)]);
+        assert_eq!(
+            clear[0],
+            Association::Matched(id),
+            "the untouched track must still own its place"
+        );
+    }
+
+    #[test]
+    fn a_decisive_winner_matches_even_with_a_near_candidate() {
+        let data = vec![0u8; 640 * 480 * 4];
+        let frame = crate::FrameView::try_new(meta(640, 480), &data).unwrap();
+        let mut tracker = RegionTracker::new();
+        let first = tracker.assign(
+            &frame,
+            &[region_at(50.0, 50.0, 0), region_at(90.0, 60.0, 1)],
+        );
+        let Association::New(id_a) = first[0] else {
+            panic!("expected a fresh track");
+        };
+        // Slightly nearer its own track, with another track inside the gate:
+        // the best candidate is decisively closer, so it must match, not stall.
+        let near = tracker.assign(&frame, &[region_at(55.0, 51.0, 0)]);
+        assert_eq!(near[0], Association::Matched(id_a));
+    }
+
+    #[test]
+    fn a_new_track_is_not_aged_on_its_birth_frame() {
+        let data = vec![0u8; 640 * 480 * 4];
+        let frame = crate::FrameView::try_new(meta(640, 480), &data).unwrap();
+        let mut tracker = RegionTracker::new();
+        let first = tracker.assign(&frame, &[region_at(50.0, 50.0, 0)]);
+        let Association::New(id) = first[0] else {
+            panic!("expected a fresh track");
+        };
+        // The track must survive three stationary frames (birth + two more),
+        // i.e. a birth frame must not count as a miss.
+        let second = tracker.assign(&frame, &[region_at(50.0, 50.0, 0)]);
+        assert_eq!(second[0], Association::Matched(id));
+        let third = tracker.assign(&frame, &[region_at(50.0, 50.0, 0)]);
+        assert_eq!(third[0], Association::Matched(id));
+        assert_eq!(tracker.len(), 1);
     }
 
     #[test]

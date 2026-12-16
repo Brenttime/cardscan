@@ -75,7 +75,7 @@ fn main() -> ExitCode {
         if ri > 0 {
             out.push(',');
         }
-        let orient = cardscan_vision::orient::detect(&frame, &r.quad);
+        let orient = cardscan_vision::orient::detect(&frame, &r.quad, false);
         out.push_str(&format!(
             "{{\"region_id\":{},\"track_id\":{},\"generation\":{},\"rotation_cw\":{},\"layout\":\"{}\",\"quality\":{:.4},\"priority\":{},\"orient_rotation_cw\":{},\"orient_confidence\":{:.4},\"quad\":[{}]}}",
             r.region_id,
@@ -144,7 +144,7 @@ fn main() -> ExitCode {
                     inside as f64 / total as f64
                 ));
             }
-            out.push_str("]}");
+            out.push(']');
         }
         Outcome::Err { code, key } => {
             out.push_str(&format!(
