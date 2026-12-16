@@ -49,20 +49,25 @@ pub struct EngineAbi {
     pub role: Role,
     /// Capabilities this build supports.
     pub capabilities: Vec<Capability>,
+    /// Engine roles linked into this build. The host checks these before it
+    /// selects a role: a missing role is `unsupported`, never a guess.
+    pub engines: Vec<String>,
     /// Build identifier for staleness checks.
     pub build_id: String,
 }
 
 impl EngineAbi {
-    /// The descriptor for this bridge build. The vision and identity engines are
-    /// not linked until integration, so this build advertises only the scalar
-    /// CPU capability and the bridge role.
+    /// The descriptor for this bridge build. The vision (A) and identity (B)
+    /// crates are linked into every build of this crate, so both roles are
+    /// advertised; the capability list stays scalar-only because the SIMD lane
+    /// (A) has not landed a wasm target yet.
     #[must_use]
     pub fn this_build() -> Self {
         Self {
             contract_version: CONTRACT_VERSION,
             role: Role::Bridge,
             capabilities: vec![Capability::Scalar, Capability::Cpu],
+            engines: vec!["vision".to_owned(), "identity".to_owned()],
             build_id: env!("CARDESCAN_BUILD_ID").to_string(),
         }
     }
@@ -85,6 +90,14 @@ mod tests {
         assert_eq!(abi.contract_version, 1);
         assert!(abi.serves(1));
         assert!(!abi.serves(2), "a v1 build must not claim to serve v2");
+    }
+
+    #[test]
+    fn build_advertises_both_linked_engines() {
+        let abi = EngineAbi::this_build();
+        let mut engines = abi.engines.clone();
+        engines.sort();
+        assert_eq!(engines, vec!["identity".to_owned(), "vision".to_owned()]);
     }
 
     #[test]

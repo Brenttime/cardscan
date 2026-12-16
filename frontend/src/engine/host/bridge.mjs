@@ -1,17 +1,21 @@
-// The WASM bridge host side (C lane, plan §3 / C1).
+// The WASM bridge host side (C lane, plan §3 / C2).
 //
 // Responsibilities, in order, before any engine work is dispatched:
 //   1. ABI handshake — the build must implement the contract version the host
-//      expects (contracts/v1/engine.d.ts CONTRACT_VERSION). A mismatch is a
-//      hard stop, never a silent downgrade.
-//   2. Capability detection — read what the build can actually run.
+//      expects (contracts/v1/engine.d.ts CONTRACT_VERSION) and export every
+//      engine function this facade calls. A mismatch or a missing export is a
+//      hard stop, never a silent downgrade and never a stale-bundle guess.
+//   2. Capability detection — read which engine roles the build actually
+//      linked (abi.engines); a role that is not advertised is `unsupported`.
 //   3. Envelope parsing — every call returns the `{ ok, value }` /
 //      `{ ok, code, key }` JSON shape; this module is the single parser so a
 //      malformed envelope is surfaced, not swallowed.
 //
 // The native module is injected so the handshake and envelope logic are fully
 // testable in Node without a real WASM build; the browser wiring supplies the
-// wasm-bindgen exports (rust/wasm/pkg/cardscan_bridge.js).
+// wasm-bindgen exports (rust/wasm/pkg/cardscan_bridge.js, served at
+// /engine/ by the build). Pixels travel as transferable buffers, never as
+// JSON or base64.
 
 /** Must equal contracts/v1/engine.d.ts CONTRACT_VERSION and abi.rs CONTRACT_VERSION. */
 export const CONTRACT_VERSION = 1;
@@ -24,6 +28,26 @@ export const OUTCOME_CODES = Object.freeze([
   'device_lost',
   'deadline',
   'internal',
+]);
+
+/**
+ * The native exports every build of the bridge must provide. A bundle built
+ * from an older tree (or a partial copy) fails the handshake instead of
+ * throwing at first dispatch.
+ */
+const REQUIRED_EXPORTS = Object.freeze([
+  'contract_version',
+  'abi_json',
+  'check_frame_meta',
+  'vision_locate',
+  'vision_sample',
+  'strip_rgb',
+  'release_strips',
+  'identity_load',
+  'identity_plan',
+  'identity_decode',
+  'identity_resolve',
+  'engine_reset',
 ]);
 
 const OUTCOME_SET = new Set(OUTCOME_CODES);
@@ -57,7 +81,7 @@ export function parseEnvelope(json) {
 /**
  * Perform the ABI handshake against a native module.
  *
- * @param {{ contract_version?: unknown, abi_json?: unknown } | null | undefined} native
+ * @param {object | null | undefined} native
  *        the wasm-bindgen exports, or null/undefined when the bridge is absent.
  * @returns {{ ok: true, version: number, abi: object }
  *          | { ok: false, code: string, detail: string }}
@@ -65,6 +89,14 @@ export function parseEnvelope(json) {
 export function handshake(native) {
   if (!native || typeof native.contract_version !== 'function' || typeof native.abi_json !== 'function') {
     return { ok: false, code: 'unsupported', detail: 'bridge wasm not available' };
+  }
+  const missing = REQUIRED_EXPORTS.filter(name => typeof native[name] !== 'function');
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      code: 'unsupported',
+      detail: `bridge build is stale or partial: missing ${missing.join(', ')}`,
+    };
   }
   let version;
   try {
@@ -92,6 +124,38 @@ export function handshake(native) {
 }
 
 /**
+ * Which engine roles a handed-shake ABI advertises. An absent `engines` field
+ * means an older build that linked nothing: both roles are unavailable.
+ *
+ * @param {object} abi - the parsed `abi_json` descriptor.
+ * @returns {{ vision: boolean, identity: boolean }}
+ */
+export function engineRoles(abi) {
+  const list = Array.isArray(abi?.engines) ? abi.engines : [];
+  return { vision: list.includes('vision'), identity: list.includes('identity') };
+}
+
+/** The unavailable facade: every call answers `unsupported`, nothing throws. */
+function unavailable(hand) {
+  const decline = () => ({ ok: false, code: 'unsupported', key: 'bridge-unavailable' });
+  return {
+    available: false,
+    handshake: hand,
+    roles: { vision: false, identity: false },
+    checkFrameMeta: decline,
+    visionLocate: decline,
+    visionSample: decline,
+    stripRgb: () => null,
+    releaseStrips: decline,
+    identityLoad: decline,
+    identityPlan: decline,
+    identityDecode: decline,
+    identityResolve: decline,
+    engineReset: decline,
+  };
+}
+
+/**
  * Build a bridge facade once the handshake has succeeded, or an unavailable
  * facade that reports the failure instead of throwing. The returned object
  * never lets a wasm exception escape: calls surface typed outcomes.
@@ -100,23 +164,27 @@ export function handshake(native) {
  * @returns {{
  *   available: boolean,
  *   handshake: { ok: true, version: number, abi: object } | { ok: false, code: string, detail: string },
+ *   roles: { vision: boolean, identity: boolean },
  *   checkFrameMeta: (meta: object) => object,
- *   engineCall: (op: string) => object
+ *   visionLocate: (meta: object, pixels: Uint8Array) => object,
+ *   visionSample: (requests: object[]) => object,
+ *   stripRgb: (index: number) => Uint8Array | null,
+ *   releaseStrips: () => object,
+ *   identityLoad: (dump: string, dictionary: string) => object,
+ *   identityPlan: (regions: object[], epoch: number, frameId: number) => object,
+ *   identityDecode: (logits: Float32Array, steps: number, classes: number, batchIndex: number) => object,
+ *   identityResolve: (key: object, layout: string, reads: object[]) => object,
+ *   engineReset: () => object
  * }}
  */
 export function createBridge(native) {
   const hand = handshake(native);
-  if (!hand.ok) {
-    return {
-      available: false,
-      handshake: hand,
-      checkFrameMeta: () => ({ ok: false, code: 'unsupported' }),
-      engineCall: () => ({ ok: false, code: 'unsupported' }),
-    };
-  }
+  if (!hand.ok) return unavailable(hand);
+  const roles = engineRoles(hand.abi);
   return {
     available: true,
     handshake: hand,
+    roles,
     /** Validate frame layout metadata; returns the parsed boundary envelope. */
     checkFrameMeta: meta =>
       parseEnvelope(
@@ -128,7 +196,49 @@ export function createBridge(native) {
           meta.mode ?? 'auto',
         ),
       ),
-    /** Dispatch an engine operation; returns the parsed boundary envelope. */
-    engineCall: op => parseEnvelope(native.engine_call(op)),
+    /**
+     * Locate one frame's regions with the vision engine (A).
+     * On success `value` is the lane-A codec byte stream (Uint8Array); the
+     * caller decodes it with the same codec the adapter speaks.
+     */
+    visionLocate: (meta, pixels) => {
+      const out = native.vision_locate(
+        pixels,
+        meta.epoch,
+        meta.frameId,
+        meta.capturedMs,
+        meta.width,
+        meta.height,
+        meta.strideBytes,
+        meta.mode ?? 'auto',
+      );
+      if (typeof out === 'string') return parseEnvelope(out);
+      return { ok: true, value: out };
+    },
+    /** Sample every request against the frame the last locate saw. */
+    visionSample: requests => parseEnvelope(native.vision_sample(JSON.stringify(requests))),
+    /** Copy one retained strip's RGB8 buffer out, or null past the end. */
+    stripRgb: index => {
+      try {
+        return native.strip_rgb(index) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    /** Drop retained strips; geometry state and catalog survive. */
+    releaseStrips: () => parseEnvelope(native.release_strips()),
+    /** Load the catalog dump and recognition dictionary once. */
+    identityLoad: (dump, dictionary) => parseEnvelope(native.identity_load(dump, dictionary)),
+    /** Build the sampling plan for one examined region set. */
+    identityPlan: (regions, epoch, frameId) =>
+      parseEnvelope(native.identity_plan(JSON.stringify(regions), epoch, frameId)),
+    /** CTC-decode one recognition batch row. */
+    identityDecode: (logits, steps, classes, batchIndex) =>
+      parseEnvelope(native.identity_decode(logits, steps, classes, batchIndex)),
+    /** Prove one region's reads; the decision echoes the key, never a finish. */
+    identityResolve: (key, layout, reads) =>
+      parseEnvelope(native.identity_resolve(JSON.stringify(key), layout, JSON.stringify(reads))),
+    /** Clear geometry state, buffers and strips (catalog survives). */
+    engineReset: () => parseEnvelope(native.engine_reset()),
   };
 }

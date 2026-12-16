@@ -8,11 +8,10 @@
 //!
 //! ## Responsibility and exclusions
 //!
-//! - It is a **boundary**, not an engine: it locates nothing, decodes nothing
-//!   and proves no printing. Vision (A) and identity (B) are separate crates
-//!   linked at integration; their dispatch functions return `unsupported` here
-//!   until they are wired, so the host keeps the validated JS baseline by
-//!   default.
+//! - It is a **boundary, not an engine**: detection (A) and proof (B) live in
+//!   the linked crates; this crate wires them behind the frozen v1 surface and
+//!   never interprets their results itself. The host keeps the validated JS
+//!   baseline by default and opts each engine role in explicitly.
 //! - It must stay `wasm32`-clean and free of `unsafe`. The native Axum lab
 //!   service never becomes a transitive dependency of this crate.
 //!
@@ -22,9 +21,11 @@
 //! - [`outcome`] — the six failure codes and the boundary envelope.
 //! - [`frame`] — RGBA8 frame metadata validation with checked arithmetic.
 //! - [`abi`] — the engine ABI descriptor and capability detection.
+//! - [`engine`] — the vision (A) and identity (B) wiring behind one boundary.
 //! - `wasm` — the wasm-bindgen export surface (wasm32 only, cfg-gated).
 
 pub mod abi;
+pub mod engine;
 pub mod frame;
 pub mod ids;
 pub mod outcome;

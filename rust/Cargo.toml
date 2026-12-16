@@ -1,15 +1,11 @@
 # Cardscan Rust workspace (C-owned).
 #
-# Members are added only when the crate exists and has been tested via
-# --manifest-path on its own (plan §2): A (cardscan-vision) and B
-# (cardscan-identity) join here at integration, after which C regenerates the
-# single lockfile. Until then only the bridge (C) is a member, so the workspace
-# builds and lints cleanly on its own.
+# Integration: A (cardscan-vision) and B (cardscan-identity) are members of the
+# workspace and linked into the bridge (C), so one lockfile covers the whole
+# build. Lane sources stay untouched by C; the bridge owns the wiring.
 [workspace]
 resolver = "2"
-members = ["bridge", "lab"]
-# vision and identity are added at integration:
-#   members = ["bridge", "lab", "vision", "identity"]
+members = ["bridge", "lab", "vision", "identity"]
 
 [workspace.package]
 version = "0.1.0"

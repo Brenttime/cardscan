@@ -10,7 +10,10 @@
 #     -e CARGO_TARGET_DIR=/work/rust/target-c cardscan-swarm:rust-r1 \
 #     bash /work/rust/wasm/build.sh
 #
-# Output: rust/wasm/pkg/cardscan_bridge.{js,wasm,d.ts} (bundler target, ES module).
+# Output: rust/wasm/pkg/cardscan_bridge.js (ES module, `web` target: loads
+# cardscan_bridge_bg.wasm relative to import.meta.url, so the host can
+# dynamically import it straight from the served bundle) plus the .wasm and
+# .d.ts.
 set -euo pipefail
 
 RUST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,7 +36,7 @@ WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/cardscan_bridge.wasm"
 
 echo "==> generating bindings into $PKG_DIR"
 mkdir -p "$PKG_DIR"
-"$WASM_BINDGEN" "$WASM" --target bundler --out-dir "$PKG_DIR"
+"$WASM_BINDGEN" "$WASM" --target web --out-dir "$PKG_DIR"
 
 echo "==> done"
 ls -la "$PKG_DIR"

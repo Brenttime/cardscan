@@ -1,15 +1,24 @@
 //! The wasm-bindgen export surface (plan §3 callable boundary, JS side).
 //!
-//! These are the functions the host's `bridge.mjs` calls into the WASM module.
-//! The ABI handshake and frame validation run today; the engine dispatch
-//! (`locate`, `sample`, `plan`, `pack`, `resolve`) returns `unsupported` until
-//! the vision (A) and identity (B) crates are linked at integration, so a host
-//! that selects the Rust path before those land cleanly falls back to the
-//! validated JS baseline instead of guessing.
+//! These are the functions the host's `bridge.mjs` calls into the WASM
+//! module. The ABI handshake and frame validation gate every engine call; the
+//! engine wiring (vision A + identity B, linked into this build) is reached
+//! through the role-specific exports below. Every engine call answers with the
+//! v1 boundary envelope: `{"ok":true,"value":...}` or
+//! `{"ok":false,"code":...,"key":...}`. There is no placeholder dispatch: a
+//! capability this build does not have answers `unsupported` through the same
+//! envelope, never a fabricated value.
+//!
+//! Pixels travel as transferable buffers (`&[u8]` / `Uint8Array`), never as
+//! JSON or base64. Strings on the wire carry only metadata: frame numbers,
+//! layout names, catalog text and decoded reads.
+
+use std::cell::RefCell;
 
 use wasm_bindgen::prelude::*;
 
 use crate::abi::EngineAbi;
+use crate::engine::{Engine, KeyJson, PlanRegion, ReadJson, SampleReqJson};
 use crate::frame::{FrameMeta, Mode};
 use crate::outcome::{boundary_json, EngineError, OutcomeCode};
 
@@ -17,6 +26,13 @@ use crate::outcome::{boundary_json, EngineError, OutcomeCode};
 /// representable anyway; byte lengths are bounded here rather than casting
 /// `u64::MAX` to f64 (which would lose precision).
 const MAX_EXACT_F64: f64 = 9_007_199_254_740_991.0;
+
+thread_local! {
+    /// The engine instance behind this boundary. One worker, one engine: the
+    /// host serialises engine calls, so the interior mutability is a single
+    /// borrow at a time and a nested call is a host bug, answered `internal`.
+    static ENGINE: RefCell<Engine> = RefCell::new(Engine::new());
+}
 
 /// The contract version this build implements. The host compares this to the
 /// version it was compiled against before dispatching any work.
@@ -58,15 +74,238 @@ pub fn check_frame_meta(
     boundary_json(&result)
 }
 
-/// Engine dispatch placeholder. The vision and identity engines are separate
-/// crates linked at integration; until then every engine call is `unsupported`
-/// so the host keeps the JS baseline. `op` names the operation for the log.
+/// Locate every region of one frame with the vision engine (A).
+///
+/// `pixels` is the RGBA8 frame (transferable, never base64). `epoch`,
+/// `frame_id` and `captured_ms` arrive as f64 and must be exact whole numbers.
+/// `mode` is `auto` or `single`.
+///
+/// On success the return value is the lane-A codec byte stream of the tracked
+/// regions (a `Uint8Array`); on failure it is the boundary envelope JSON
+/// string, exactly as every other engine call answers.
 #[wasm_bindgen]
 #[must_use]
-pub fn engine_call(op: &str) -> String {
-    let _ = op; // recorded by the host; the placeholder always declines.
-    let declined: Result<(), EngineError> = Err(EngineError::new(OutcomeCode::Unsupported));
-    boundary_json(&declined)
+pub fn vision_locate(
+    pixels: &[u8],
+    epoch: f64,
+    frame_id: f64,
+    captured_ms: f64,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    mode: &str,
+) -> JsValue {
+    let ids = (exact_u64(epoch), exact_u64(frame_id), exact_u64(captured_ms));
+    let (epoch, frame_id, captured_ms) = match ids {
+        (Some(epoch), Some(frame_id), Some(captured_ms)) => (epoch, frame_id, captured_ms),
+        _ => {
+            let err = EngineError::new(OutcomeCode::InvalidInput).with_key("frame-ids");
+            return envelope_json(&Err::<Vec<u8>, _>(err));
+        }
+    };
+    let outcome = ENGINE.with(|engine| {
+        let mut engine = match engine.try_borrow_mut() {
+            Ok(engine) => engine,
+            Err(_) => {
+                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+            }
+        };
+        engine.locate(
+            epoch,
+            frame_id,
+            captured_ms,
+            width,
+            height,
+            stride_bytes,
+            mode,
+            pixels,
+        )
+    });
+    match outcome {
+        Ok(bytes) => js_sys::Uint8Array::from(&bytes[..]).into(),
+        Err(err) => envelope_json(&Err(err)),
+    }
+}
+
+/// Sample every request against the frame the last `vision_locate` saw.
+/// `requests_json` is the array of v1 sample requests; strips are retained for
+/// `strip_rgb` until released.
+#[wasm_bindgen]
+#[must_use]
+pub fn vision_sample(requests_json: &str) -> String {
+    let outcome = parse_requests(requests_json).and_then(|requests| {
+        ENGINE.with(|engine| {
+            let mut engine = borrow_engine(&engine)?;
+            engine.sample(&requests)
+        })
+    });
+    boundary_json(&outcome)
+}
+
+/// Copy one retained strip's RGB8 buffer out (`Uint8Array`), or `null` when
+/// the index is past the end of the retained strips.
+#[wasm_bindgen]
+#[must_use]
+pub fn strip_rgb(index: u32) -> Option<Vec<u8>> {
+    ENGINE.with(|engine| match engine.try_borrow() {
+        Ok(engine) => engine.strip_rgb(usize::try_from(index).ok()?),
+        Err(_) => None,
+    })
+}
+
+/// Drop the strips retained by the last `vision_sample`. The frame buffer and
+/// geometry state survive; `engine_reset` clears everything.
+#[wasm_bindgen]
+#[must_use]
+pub fn release_strips() -> String {
+    let outcome = ENGINE.with(|engine| {
+        let mut engine = match engine.try_borrow_mut() {
+            Ok(engine) => engine,
+            Err(_) => {
+                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+            }
+        };
+        engine.release_strips();
+        Ok(())
+    });
+    boundary_json(&outcome)
+}
+
+/// Parse the host's catalog dump and recognition dictionary once and retain
+/// them for `identity_decode` / `identity_resolve`.
+#[wasm_bindgen]
+#[must_use]
+pub fn identity_load(dump: &str, dictionary: &str) -> String {
+    let outcome = ENGINE.with(|engine| {
+        let mut engine = match engine.try_borrow_mut() {
+            Ok(engine) => engine,
+            Err(_) => {
+                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+            }
+        };
+        engine.load(dump, dictionary)
+    });
+    boundary_json(&outcome)
+}
+
+/// Build the sampling plan for the examined regions. `regions_json` is the
+/// array of v1 plan regions (identity + geometry), `epoch`/`frame_id` bind the
+/// plan to the outstanding request keys.
+#[wasm_bindgen]
+#[must_use]
+pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
+    let (epoch, frame_id) = match (exact_u64(epoch), exact_u64(frame_id)) {
+        (Some(epoch), Some(frame_id)) => (epoch, frame_id),
+        _ => {
+            let err = EngineError::new(OutcomeCode::InvalidInput).with_key("frame-ids");
+            return boundary_json(&Err::<serde_json::Value, _>(err));
+        }
+    };
+    let outcome = serde_json::from_str::<Vec<PlanRegion>>(regions_json)
+        .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("plan input: {err}")))
+        .and_then(|regions| {
+            ENGINE.with(|engine| {
+                let engine = borrow_engine(&engine)?;
+                engine.plan(&regions, epoch, frame_id)
+            })
+        });
+    boundary_json(&outcome)
+}
+
+/// CTC-decode one recognition batch row with the loaded charset. `logits` is
+/// the raw model output row for the whole batch as f32 (transferable);
+/// `steps` and `classes` are the model's output dimensions and `batch_index`
+/// selects this strip's row.
+#[wasm_bindgen]
+#[must_use]
+pub fn identity_decode(logits: &[f32], steps: u32, classes: u32, batch_index: u32) -> String {
+    let outcome = (|| -> Result<serde_json::Value, EngineError> {
+        let steps = usize::try_from(steps)
+            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("steps"))?;
+        let classes = usize::try_from(classes)
+            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("classes"))?;
+        let batch_index = usize::try_from(batch_index)
+            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("batchIndex"))?;
+        ENGINE.with(|engine| {
+            let engine = borrow_engine(&engine)?;
+            engine.decode(logits, steps, classes, batch_index)
+        })
+    })();
+    boundary_json(&outcome)
+}
+
+/// Prove one region's decoded reads against the loaded catalog. `key_json` is
+/// the full outstanding-request key, `layout` the geometry lane's layout name,
+/// `reads_json` the array of decoded reads. The decision always echoes the key
+/// and never infers a finish.
+#[wasm_bindgen]
+#[must_use]
+pub fn identity_resolve(key_json: &str, layout: &str, reads_json: &str) -> String {
+    let outcome = (|| -> Result<serde_json::Value, EngineError> {
+        let key: KeyJson = serde_json::from_str(key_json)
+            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("key: {err}")))?;
+        let reads: Vec<ReadJson> = serde_json::from_str(reads_json)
+            .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("reads: {err}")))?;
+        ENGINE.with(|engine| {
+            let engine = borrow_engine(&engine)?;
+            engine.resolve(&key, layout, &reads)
+        })
+    })();
+    boundary_json(&outcome)
+}
+
+/// Clear all geometry state, buffers and retained strips. The catalog and
+/// charset survive: they are host inputs, not per-presentation state.
+#[wasm_bindgen]
+#[must_use]
+pub fn engine_reset() -> String {
+    let outcome = ENGINE.with(|engine| {
+        let mut engine = match engine.try_borrow_mut() {
+            Ok(engine) => engine,
+            Err(_) => {
+                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+            }
+        };
+        engine.reset();
+        Ok(())
+    });
+    boundary_json(&outcome)
+}
+
+/// Borrow the engine for a read-only call, mapping a nested borrow (a host
+/// bug: the host serialises engine calls) to `internal`.
+fn borrow_engine(engine: &RefCell<Engine>) -> Result<std::cell::Ref<'_, Engine>, EngineError> {
+    engine
+        .try_borrow()
+        .map_err(|_| EngineError::new(OutcomeCode::Internal).with_key("reentrant"))
+}
+
+/// Parse a JSON array of sample requests, naming the failure in the key.
+fn parse_requests(requests_json: &str) -> Result<Vec<SampleReqJson>, EngineError> {
+    serde_json::from_str(requests_json)
+        .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("sample input: {err}")))
+}
+
+/// A finite, non-negative whole f64 within exact u64 range.
+fn exact_u64(value: f64) -> Option<u64> {
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_EXACT_F64 {
+        // Safe: `value` was just proved a whole number in u64 range.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "value validated as a finite non-negative whole number in u64 range above"
+        )]
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "value validated as non-negative above"
+        )]
+        return Some(value as u64);
+    }
+    None
+}
+
+/// Serialise a declined engine call as the boundary envelope JSON string.
+fn envelope_json<T: serde::Serialize>(result: &Result<T, EngineError>) -> JsValue {
+    JsValue::from_str(&boundary_json(result))
 }
 
 /// Parse and validate the raw arguments into a `FrameMeta`, returning

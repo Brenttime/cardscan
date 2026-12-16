@@ -14,6 +14,10 @@ import { propose } from '../scanlab/paper.mjs';
 import { recover } from '../scanlab/recovery.mjs';
 import { createReader } from '../../../shared/clientScan/pipeline.mjs';
 import { buildCharset, loadIndex, normName } from '../../../shared/clientScan/text.mjs';
+import { createBridge } from '../engine/host/bridge.mjs';
+import { buildCatalogDump } from '../engine/host/catalogDump.mjs';
+import { createRustScene } from '../engine/host/rustScene.mjs';
+import { selectEngine } from '../engine/host/select.mjs';
 
 ort.env.wasm.wasmPaths = '/ort/';
 // Threads need cross-origin isolation (COOP + COEP, server secheaders.rs). Replay
@@ -47,6 +51,9 @@ let preferRegion = true;
 let pendingReset = false;
 let FLAGS = {};
 let THREAD_OVERRIDE = null;
+// Engine epoch (plan §3 key ownership): advanced BEFORE a reset cancels
+// in-flight work, so answers from a dead epoch are stale and never applied.
+let engineEpoch = 0;
 
 async function cachedBytes(cache, url, consume) {
   let res = cache ? await cache.match(url) : null;
@@ -87,7 +94,8 @@ async function load() {
     cachedBytes(null, '/models/cornelius.onnx'),      // HTTP-cached by detectWorker's route
   ]);
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
-  const dict = buildCharset(new TextDecoder().decode(dictBytes));
+  const dictText = new TextDecoder().decode(dictBytes);
+  const dict = buildCharset(dictText);
   const [{ rec, chars }, detector, catalog] = await Promise.all([
     import.meta.env.SCAN_LAB
       ? import('../scanlab/recognizer.mjs').then(m => m.createRecognizer(ort, recBytes, opts, dict))
@@ -123,7 +131,71 @@ async function load() {
   const scene = import.meta.env.SCAN_LAB
     ? (await import('../scanlab/scene.mjs')).createScene({ ...regionEnv, diagnosticFooters: FLAGS.diagnosticFooters === true })
     : null;
-  return { reader, scene, regionEnv, info, loadMs: Math.round(performance.now() - t0) };
+  // Opt-in Rust engines (C2): when the switches ask for a Rust role, load the
+  // linked bridge glue and wire the Rust scene. Unavailability is a recorded
+  // fallback, never a silent downgrade: the JS baseline keeps serving and the
+  // read trace says why (plan §3: a fallback is never counted as the
+  // requested engine).
+  let rust = null;
+  if (import.meta.env.SCAN_LAB && (FLAGS.vision === 'rust' || FLAGS.identity === 'rust')) {
+    rust = await initRust({ regionEnv, dictText, indexGz });
+    info.engine = rust.scene
+      ? { mode: 'rust', buildId: rust.abi.build_id, catalog: rust.catalog }
+      : { mode: 'js-fallback', fallback: rust.fallback };
+  }
+  return { reader, scene, regionEnv, info, loadMs: Math.round(performance.now() - t0), rust };
+}
+
+// Load the bridge glue and wire the Rust scene, or report WHY the Rust
+// request fell back. Never throws: every failure mode becomes a recorded
+// fallback the read trace carries.
+async function initRust({ regionEnv, dictText, indexGz }) {
+  const url = `${ORIGIN}/engine/cardscan_bridge.js`;
+  let mod;
+  try {
+    mod = await import(/* @vite-ignore */ url);
+  } catch (err) {
+    return { fallback: { code: 'unsupported', detail: `bridge wasm not served at ${url}: ${err?.message || err}` } };
+  }
+  try {
+    await mod.default();
+  } catch (err) {
+    return { fallback: { code: 'internal', detail: `bridge init failed: ${err?.message || err}` } };
+  }
+  const bridge = createBridge(mod);
+  if (!bridge.available) return { fallback: { code: bridge.handshake.code, detail: bridge.handshake.detail } };
+  const selection = selectEngine(
+    { vision: FLAGS.vision, identity: FLAGS.identity, provider: FLAGS.provider },
+    { visionRust: bridge.roles.vision, identityRust: bridge.roles.identity },
+  );
+  // The v1 Rust scene proves with identity (B), which only paper layouts
+  // prove; a partial Rust request keeps the JS baseline serving that role.
+  if (selection.vision !== 'rust' || selection.identity !== 'rust') {
+    const fallbacks = selection.fallbacks.length
+      ? selection.fallbacks
+      : [{
+          role: 'vision+identity',
+          requested: 'rust scene',
+          served: 'js',
+          reason: 'the v1 Rust scene serves a read only when both roles are selected; mixed-role runs keep the JS baseline',
+        }];
+    return { fallback: { requested: { vision: FLAGS.vision, identity: FLAGS.identity, provider: FLAGS.provider }, fallbacks } };
+  }
+  const rawIndex = JSON.parse(await gunzip(indexGz));
+  const loaded = bridge.identityLoad(buildCatalogDump(rawIndex), dictText);
+  if (!loaded.ok) {
+    return { fallback: { code: loaded.code, key: loaded.key ?? null, detail: 'catalog dump rejected by the engine' } };
+  }
+  const scene = createRustScene({
+    bridge,
+    env: regionEnv,
+    rawIndex,
+    clock: { now: () => performance.now() },
+    currentEpoch: () => engineEpoch,
+    isCurrent: (epoch) => epoch === engineEpoch,
+    catalog: loaded.value,
+  });
+  return { scene, bridge, catalog: loaded.value, abi: bridge.handshake.abi };
 }
 
 self.onmessage = async (e) => {
@@ -158,11 +230,42 @@ self.onmessage = async (e) => {
   }
   if (import.meta.env.SCAN_LAB && type === 'scene') {
     try {
-      const { scene, reader } = await readerPromise;
-      if (pendingReset) { pendingReset = false; preferRegion = true; scene.reset(); reader.reset(); }
+      const { scene, reader, rust } = await readerPromise;
+      if (pendingReset) {
+        pendingReset = false;
+        preferRegion = true;
+        // Advance the epoch BEFORE cancelling, so answers in flight from the
+        // dead epoch are stale and never applied (plan §3 key ownership).
+        engineEpoch += 1;
+        if (rust?.scene) { rust.bridge.engineReset(); rust.scene.resetEngine(); }
+        else scene.reset();
+        reader.reset();
+      }
       const { frame, width, height, auto } = e.data;
-      const out = await scene.scan({ data: new Uint8ClampedArray(frame), width, height }, auto);
+      const data = rust?.scene ? new Uint8Array(frame) : new Uint8ClampedArray(frame);
+      const out = rust?.scene
+        ? await rust.scene.scan({ data, width, height }, auto)
+        : await scene.scan({ data, width, height }, auto);
+      if (out && rust && !rust.scene) {
+        // Rust requested but unavailable: the JS baseline served this read.
+        // Record WHY — a fallback is never counted as the requested engine.
+        out.timings = out.timings || {};
+        out.timings.engine = {
+          mode: 'js',
+          requested: rust.fallback.requested ?? { vision: FLAGS.vision, identity: FLAGS.identity },
+          fallbacks: rust.fallback.fallbacks ?? [
+            { role: 'vision+identity', requested: 'rust', served: 'js', reason: rust.fallback.detail ?? 'rust engine unavailable' },
+          ],
+          detail: rust.fallback.detail,
+        };
+      }
       if (out && !out.probeSingle) reader.reset(); // don't bridge an old single-card presentation
+      if (out && out.stale) {
+        // A lifecycle reset landed mid-pass: the answers belong to a dead
+        // epoch. Report the staleness instead of applying them.
+        self.postMessage({ id, error: out.error || 'scan epoch changed' });
+        return;
+      }
       self.postMessage({ id, out });
     } catch (err) { self.postMessage({ id, error: String(err) }); }
     return;

@@ -13,7 +13,7 @@ import {
 } from '../../frontend/src/engine/host/switches.mjs';
 import { selectEngine } from '../../frontend/src/engine/host/select.mjs';
 import { createInflight, createLifecycle } from '../../frontend/src/engine/host/lifecycle.mjs';
-import { CONTRACT_VERSION, createBridge, handshake, parseEnvelope } from '../../frontend/src/engine/host/bridge.mjs';
+import { CONTRACT_VERSION, createBridge, engineRoles, handshake, parseEnvelope } from '../../frontend/src/engine/host/bridge.mjs';
 
 // ---- switches -----------------------------------------------------------
 
@@ -191,10 +191,19 @@ const okNative = () => ({
     contract_version: CONTRACT_VERSION,
     role: 'bridge',
     capabilities: ['scalar', 'cpu'],
+    engines: ['vision', 'identity'],
     build_id: 'test-build',
   }),
-  check_frame_meta: (w, h, s, b, m) => JSON.stringify({ ok: true, value: null }),
-  engine_call: () => JSON.stringify({ ok: false, code: 'unsupported' }),
+  check_frame_meta: () => JSON.stringify({ ok: true, value: null }),
+  vision_locate: () => new Uint8Array([1, 2, 3, 4]),
+  vision_sample: () => JSON.stringify({ ok: true, value: { strips: [], count: 0 } }),
+  strip_rgb: () => null,
+  release_strips: () => JSON.stringify({ ok: true, value: null }),
+  identity_load: () => JSON.stringify({ ok: true, value: { printings: 1, names: 1, charset: 3, format: 1 } }),
+  identity_plan: () => JSON.stringify({ ok: true, value: { regions: [] } }),
+  identity_decode: () => JSON.stringify({ ok: true, value: { text: '', confidence: 0, steps: 0, keptSteps: 0 } }),
+  identity_resolve: () => JSON.stringify({ ok: false, code: 'unsupported', key: 'catalog' }),
+  engine_reset: () => JSON.stringify({ ok: true, value: null }),
 });
 
 test('parseEnvelope reads an ok envelope', () => {
@@ -248,21 +257,52 @@ test('handshake succeeds for a matching build and exposes the abi', () => {
   assert.equal(h.version, CONTRACT_VERSION);
   assert.deepEqual(h.abi.capabilities, ['scalar', 'cpu']);
   assert.equal(h.abi.role, 'bridge');
+  assert.deepEqual(h.abi.engines, ['vision', 'identity']);
+});
+
+test('handshake hard-stops on a stale or partial build instead of dispatching', () => {
+  // A bundle from an older tree: it still handshakes on version, but the
+  // engine exports this host calls are missing. That is a hard stop, never a
+  // silent downgrade into a subset of the API.
+  const native = okNative();
+  delete native.vision_locate;
+  delete native.identity_resolve;
+  const h = handshake(native);
+  assert.equal(h.ok, false);
+  assert.equal(h.code, 'unsupported');
+  assert.match(h.detail, /stale or partial/);
+  assert.match(h.detail, /vision_locate/);
+});
+
+test('engineRoles reports linked roles and treats an absent list as none', () => {
+  assert.deepEqual(engineRoles({ engines: ['vision', 'identity'] }), { vision: true, identity: true });
+  assert.deepEqual(engineRoles({ engines: ['vision'] }), { vision: true, identity: false });
+  assert.deepEqual(engineRoles({}), { vision: false, identity: false });
+  assert.deepEqual(engineRoles(null), { vision: false, identity: false });
 });
 
 test('createBridge exposes an unavailable facade without throwing', () => {
   const b = createBridge(null);
   assert.equal(b.available, false);
   assert.equal(b.handshake.ok, false);
-  assert.deepEqual(b.checkFrameMeta({}), { ok: false, code: 'unsupported' });
-  assert.deepEqual(b.engineCall('locate'), { ok: false, code: 'unsupported' });
+  assert.deepEqual(b.roles, { vision: false, identity: false });
+  assert.deepEqual(b.checkFrameMeta({}), { ok: false, code: 'unsupported', key: 'bridge-unavailable' });
+  assert.deepEqual(b.visionLocate({}, new Uint8Array(4)), { ok: false, code: 'unsupported', key: 'bridge-unavailable' });
+  assert.deepEqual(b.identityResolve({}, 'paper', []), { ok: false, code: 'unsupported', key: 'bridge-unavailable' });
+  assert.equal(b.stripRgb(0), null);
 });
 
 test('createBridge wraps calls and parses their envelopes', () => {
   const b = createBridge(okNative());
   assert.equal(b.available, true);
+  assert.deepEqual(b.roles, { vision: true, identity: true });
   assert.equal(b.checkFrameMeta({ width: 640, height: 480, strideBytes: 2560, byteLength: 1228800 }).ok, true);
-  assert.deepEqual(b.engineCall('locate'), { ok: false, code: 'unsupported' });
+  // locate succeeds with the codec stream as a typed buffer, not JSON.
+  const located = b.visionLocate({ epoch: 1, frameId: 1, capturedMs: 2, width: 64, height: 64, strideBytes: 256 }, new Uint8Array(64 * 64 * 4));
+  assert.equal(located.ok, true);
+  assert.ok(located.value instanceof Uint8Array);
+  assert.deepEqual(b.identityResolve({ epoch: 1 }, 'paper', []), { ok: false, code: 'unsupported', key: 'catalog' });
+  assert.deepEqual(b.identityLoad('v\t1\n', ''), { ok: true, value: { printings: 1, names: 1, charset: 3, format: 1 } });
 });
 
 test('a native module that throws during the handshake is surfaced', () => {
