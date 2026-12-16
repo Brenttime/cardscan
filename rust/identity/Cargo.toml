@@ -24,9 +24,21 @@ publish = false
 default = ["index-io"]
 index-io = []
 
+# The recorded-evidence integration gate (tests/identity/bridge-recorded.rs)
+# drives the real bridge from the raw recorded OCR. The bridge links this
+# crate as a library, so the test-only edge is a dev-dependency on purpose:
+# no production target of this crate depends on the bridge.
+[dev-dependencies]
+cardscan-bridge = { path = "../bridge" }
+serde_json = "1"
+
 [[test]]
 name = "oracle"
 path = "../../tests/identity/oracle.rs"
+
+[[test]]
+name = "bridge-recorded"
+path = "../../tests/identity/bridge-recorded.rs"
 
 [lib]
 name = "cardscan_identity"

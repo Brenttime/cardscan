@@ -729,6 +729,18 @@ pub fn required_strips(layout: Layout) -> usize {
 /// roles are swapped (a set code in the collector column, a number in the set
 /// column) is rejected here instead of proving a printing.
 #[must_use]
+// The rule is one pipeline in the control's order, and the six band bindings
+// below keep the control's own letters so `experiments/identity/compare-reads.cjs`
+// can point at the same band in both implementations. Splitting or renaming
+// either would break the parity the recorded-evidence gate enforces.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the regional rule is one control-ordered pipeline; a seam here would split the parity structure"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "a, b, n, m, s and t are the JS control's own band letters, kept for review parity"
+)]
 pub fn resolve_regional(catalog: &Catalog, layout: Layout, evidence: &[Evidence]) -> Decision {
     if !layout.footer_is_own() {
         return Decision::Miss {
@@ -765,11 +777,7 @@ pub fn resolve_regional(catalog: &Catalog, layout: Layout, evidence: &[Evidence]
         requests
             .iter()
             .filter(|request| request.kind == kind)
-            .filter_map(|request| {
-                strips
-                    .iter()
-                    .find(|strip| strip.source.strip == request.id)
-            })
+            .filter_map(|request| strips.iter().find(|strip| strip.source.strip == request.id))
             .collect()
     };
     let titles = bands_of(StripKind::Title);
@@ -883,13 +891,10 @@ pub fn resolve_regional(catalog: &Catalog, layout: Layout, evidence: &[Evidence]
     }
     // The printing the footer names must carry the read set and number, and the
     // checked constructor must accept the key.
-    let entry = match catalog.printing(printing) {
-        Some(entry) => entry,
-        None => {
-            return Decision::Miss {
-                reason: Reason("the named printing is not in the catalog"),
-            }
-        }
+    let Some(entry) = catalog.printing(printing) else {
+        return Decision::Miss {
+            reason: Reason("the named printing is not in the catalog"),
+        };
     };
     if entry.set != code || strip_leading_zeros(&entry.number) != num {
         return Decision::Miss {
@@ -907,7 +912,7 @@ pub fn resolve_regional(catalog: &Catalog, layout: Layout, evidence: &[Evidence]
 /// True when a read is exactly four ASCII digits, the control's `^\d{4}$`.
 fn is_four_digit_number(read: &str) -> bool {
     let chars: Vec<char> = read.chars().collect();
-    chars.len() == 4 && chars.iter().all(|ch| ch.is_ascii_digit())
+    chars.len() == 4 && chars.iter().all(char::is_ascii_digit)
 }
 
 /// Strips leading zeros the way `String(Number(n))` does for a digit run:
@@ -1015,7 +1020,11 @@ pub fn picker(catalog: &Catalog, evidence: &[Evidence]) -> Decision {
         .iter()
         .filter(|strip| strip.kind == StripKind::Title)
         .collect();
-    if titles.len() != 2 || titles.iter().any(|strip| strip.confidence < MIN_PICKER_CONFIDENCE) {
+    if titles.len() != 2
+        || titles
+            .iter()
+            .any(|strip| strip.confidence < MIN_PICKER_CONFIDENCE)
+    {
         return Decision::Retry {
             reason: Reason("the title is not two strong reads"),
         };
@@ -1504,7 +1513,9 @@ mod tests {
         let catalog = picker_catalog();
         let evidence = picker_evidence(["Field Of The Dead"; 2], 0.95);
         match picker(&catalog, &evidence) {
-            Decision::Choice { title, candidates, .. } => {
+            Decision::Choice {
+                title, candidates, ..
+            } => {
                 assert_eq!(title, "field of the dead");
                 assert_eq!(candidates.len(), 3);
             }
