@@ -107,6 +107,23 @@ const bad = (code, key) => ({ ok: false, code, key });
 const is_finite = (value) => typeof value === "number" && Number.isFinite(value);
 
 /**
+ * The strip kind of one footer band, in a layout's own footer order.
+ *
+ * A card face (`paper` / `standard`) samples its collector number in the first
+ * two bands and its set code in the last two - the control reads `0004` from the
+ * first pair and `SLCEN` from the second - so band 0 and 1 are `collector` and
+ * bands 2 and 3 are `set`. A rail or an inset keeps the column order its own
+ * bands name. This mirrors `layout.rs` `Layout::footer_role` so the host and the
+ * engine agree on what each band is evidence for.
+ */
+export function footer_role(layout, index) {
+  if (layout === "paper" || layout === "standard") {
+    return index < 2 ? "collector" : "set";
+  }
+  return index < 2 ? "set" : "collector";
+}
+
+/**
  * Requests the strips a set of regions needs, as v1 `StripRequest`s.
  *
  * `regions` is `[{ id, trackId, layout, generation, quality }]`. Every region
@@ -177,7 +194,7 @@ export function plan(regions) {
       if (!made.ok) return made;
     }
     for (const [index, band] of bands.footer.entries()) {
-      const made = ask(band, `${region.id}:footer:${index}`, index < 2 ? "set" : "collector");
+      const made = ask(band, `${region.id}:footer:${index}`, footer_role(region.layout, index));
       if (!made.ok) return made;
     }
   }
