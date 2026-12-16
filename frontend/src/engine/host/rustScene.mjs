@@ -37,7 +37,9 @@
 
 import { decodeRegions } from '../vision/adapter.mjs';
 import { orient, trayPixels } from '../../scanlab/regionRead.mjs';
+import { reflow } from '../../scanlab/stack.mjs';
 import { packRecBatch } from '../../../../shared/clientScan/pipeline.mjs';
+import { normName } from '../../../../shared/clientScan/text.mjs';
 
 /**
  * Bounds of one scene pass. A pass may not run forever inside one worker
@@ -56,19 +58,72 @@ export const PASS_BOUND = Object.freeze({
 });
 
 /**
- * The control's own footer geometry, in the order `scanlab/regionRead.mjs`
- * samples it: the first two bands are the collector-number column, the last
- * two the set-code column. Its proof reads that order and nothing else
- * (`scanlab/recovery.mjs` destructures `[title, title, number, number, set,
- * set]`), so it is the reference for what a footer band physically is.
+ * The control's own footer roles, in the order `scanlab/regionRead.mjs` samples
+ * a CARD FACE's footer: the first two bands are the collector-number column and
+ * the last two the set-code column (`regionRead.mjs` `footer`, destructured as
+ * `[a, b, n, m, s, t]` by `scanlab/recovery.mjs`). It is reported beside every
+ * engine role so a raw read can be compared band for band with the baseline.
  *
- * The engine plans the same four bands under the opposite role names. The
- * host reports the control's role beside the engine's on every read, so a
- * raw read can be compared band for band against the baseline; it never
- * relabels what it sends the engine and never reorders evidence to suit a
- * proof. The divergence is B's to resolve in `rust/identity`.
+ * It is the control's role for a card face only. The control reads a footer
+ * only for the light-paper layout; a rail and an inset carry no footer read at
+ * all there, so those layouts have no control role to compare against and the
+ * host says so instead of inventing one.
  */
-const CONTROL_FOOTER_ROLES = Object.freeze(['collector', 'collector', 'set', 'set']);
+const CONTROL_CARD_FOOTER_ROLES = Object.freeze(['collector', 'collector', 'set', 'set']);
+
+/**
+ * The control's own role for one planned band, or `null` when the control
+ * reads no such band for this layout.
+ *
+ * @param {string} layout - the fitted layout name.
+ * @param {string} treatment - the engine's treatment for the band.
+ * @param {number} footerIndex - the band's index among the footer bands.
+ * @returns {string|null} the control's role, or `null`.
+ */
+function controlRoleOf(layout, treatment, footerIndex) {
+  if (treatment === 'title') return 'title';
+  return layout === 'paper' ? (CONTROL_CARD_FOOTER_ROLES[footerIndex] ?? null) : null;
+}
+
+/** A quad as the plain `{x, y}` corners the boundary and the sampler take. */
+function quadOf(points) {
+  return points.map((point) => ({ x: point.x, y: point.y }));
+}
+
+/** The trace's account of one source quad: whole frame pixels, TL TR BR BL. */
+function quadCorners(points) {
+  return points.map((point) => [Math.round(point.x), Math.round(point.y)]);
+}
+
+/**
+ * The stacked rail's title strips, composed by the control's own reflow.
+ *
+ * A rail carries its title as upright letters inside a framed rail, so a
+ * horizontal band crop of it is not readable text (`scanlab/stack.mjs`: the
+ * letters do not turn sideways). The control composes the recognizer strip from
+ * the measured glyph centres instead (`regionRead.mjs` `readRegion`), and the
+ * host composes exactly the same two strips with the same function and the same
+ * sharpening, so a rail title read here is the read the baseline would make.
+ * The strips keep the plan's own band ids and roles; nothing about the plan is
+ * rewritten and no recognition happens here.
+ *
+ * @param {object|null} stack - the rail geometry the orientation fit found.
+ * @param {object[]} requests - the plan's own strip requests.
+ * @returns {Array<{request: object, strip: {data: Uint8Array, w: number, h: number}}>}
+ * @throws {EngineRefusal} when the geometry fitted a rail it did not measure,
+ *   or the plan did not ask for the two title bands a rail composes: matching
+ *   a composed strip to a band by position alone would be luck, not evidence.
+ */
+function railTitleStrips(stack, requests) {
+  const titles = requests.filter((request) => request.treatment === 'title');
+  if (!stack) throw new EngineRefusal('the geometry fitted a stacked rail with no rail to read');
+  if (titles.length !== 2) {
+    throw new EngineRefusal(
+      `the plan asked for ${titles.length} title bands; a rail composes two reflowed title strips`,
+    );
+  }
+  return titles.map((request, index) => ({ request, strip: reflow(stack, index === 0 ? 1 : 2) }));
+}
 
 /** Bounds of a region quad, in frame pixels (the scheduler's footprint). */
 function boundsOf(corners) {
@@ -190,9 +245,50 @@ class EngineRefusal extends Error {}
  * @param {object} deps.catalog - the engine's loaded catalog report
  *   { printings, names, charset, format } for telemetry.
  * @param {object} [deps.bound] - the pass bounds; PASS_BOUND by default.
+ * @param {(frame: object, region: object, opposite: boolean) => object} [deps.fit]
+ *   the orientation and layout fit applied to one located region. It defaults
+ *   to the control's own `scanlab/regionRead.mjs` `orient`, and the shipped
+ *   worker never overrides it; it exists so a test can hand the host a recorded
+ *   fit and check what each layout does with it. Whatever the fit returns is
+ *   what the plan, the strips, the preview and the trace carry.
  * @returns {{ scan: (frame: { data: Uint8Array, width: number, height: number }, auto: boolean) => Promise<object|null>, resetEngine: () => void }}
  */
-export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, isCurrent, catalog, bound }) {
+/**
+ * The label a title picker carries, or `null` when the host cannot source one.
+ *
+ * A picker names a card, not a printing, and the name it shows is the title the
+ * camera actually read - the control's own picker field (`scanlab/regionRead.mjs`
+ * sets every candidate's `name` to `reads[0].text.trim()`). The host does not
+ * normalize anything and does not invent a spelling: the read is used as the
+ * label only when every title band read the same text, that text normalizes to
+ * the very title the engine named (so a clipped or mis-read title never gets
+ * dressed up as the card's name), and the catalog holds that title as a title
+ * with more than one printing to choose between.
+ *
+ * Which title a picker may name at all - confidence floor, catalog membership,
+ * exclusions, alias and prefix refusals - is the engine's decision, not the
+ * host's, and is not re-derived here. The printings themselves stay metadata:
+ * the tray hydrates them from the snapshot catalog by printing id
+ * (`scanlab/printing.mjs`), never from text.
+ *
+ * @param {object|null} index - the captured catalog index the host holds.
+ * @param {object[]} titleReads - this region's raw title-band reads.
+ * @param {string} engineTitle - the title the engine named in its decision.
+ * @returns {string|null} the label, or `null` when there is none to show.
+ */
+function pickerLabel(index, titleReads, engineTitle) {
+  if (!index || typeof engineTitle !== 'string' || !engineTitle) return null;
+  const reads = titleReads.map((read) => read.text.trim()).filter(Boolean);
+  if (!reads.length || reads.some((text) => text !== reads[0])) return null;
+  // The engine normalizes its own title, so this compares the two spellings of
+  // the same name; it never produces a name for the tray.
+  if (normName(reads[0]) !== engineTitle) return null;
+  const rows = index.byTitle?.[engineTitle];
+  if (!Array.isArray(rows) || rows.length < 2) return null;
+  return reads[0];
+}
+
+export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, isCurrent, catalog, bound, fit = orient }) {
   const queue = scheduler();
   const limits = { ...PASS_BOUND, ...(bound || {}) };
   let frameSerial = 0;
@@ -204,6 +300,10 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     const frameId = ++frameSerial;
     const trace = {
       mode: 'rust',
+      // Which capture mode scheduled this pass. Auto loops and a shutter are
+      // different presentations of the same truth standard (plan §6), and the
+      // evidence has to be able to say which one produced it.
+      capture: auto ? 'auto' : 'single',
       buildId: bridge.handshake.abi.build_id,
       abi: {
         contractVersion: bridge.handshake.abi.contract_version,
@@ -337,13 +437,18 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         opposite,
         attempt: track.attempts + 1,
         recStrips: [],
-        strips: [],
+        // Bands the plan asked for that produced no readable pixels, each with
+        // the reason and the sampler's own account. Named, never deleted.
+        unavailable: [],
         ms: 0,
         error: null,
       };
       const t = clock.now();
       try {
-        const oriented = orient(frame, { quad: region.corners, rotated: region.rotationCW !== 0 }, opposite);
+        // Orientation is fitted ONCE per examination, and the same fit feeds
+        // the plan, the strips, the preview and the trace. Fitting it a second
+        // time would let a read and its evidence come from two geometries.
+        const oriented = fit(frame, { quad: region.corners, rotated: region.rotationCW !== 0 }, opposite);
         entry.oriented = oriented;
         entry.layout = oriented.stack ? 'stack' : oriented.inset ? 'inset' : oriented.paper ? 'paper' : 'standard';
         entry.rotation = oriented.rotation;
@@ -358,11 +463,19 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         entry.key = key;
         trace.keys.issued += 1;
 
-        // The sampling quad: titles for an inset come from the inset; every
-        // other layout samples the oriented card.
-        const sampleQuad = (oriented.inset || oriented.quad).map((p) => ({ x: p.x, y: p.y }));
+        // The control reads TWO geometries of one region (`regionRead.mjs`
+        // `readRegion`): the title from the inset when the locator restored
+        // one, and the footer from the oriented card - for an inset, the rim it
+        // put back. Sampling every band from a single quad lands the footer
+        // bands inside the text box, which is how rules text gets read as a
+        // footer line.
+        const titleQuad = quadOf(oriented.inset || oriented.quad);
+        const cardQuad = quadOf(oriented.quad);
+        entry.quads = { title: quadCorners(titleQuad), card: quadCorners(cardQuad) };
 
-        // 2a. Plan: B's bands for the fitted layout, bound to the key.
+        // 2a. Plan: B's bands for the fitted layout, bound to the key. The
+        //     region's own card quad is what the plan is handed; each band's
+        //     source quad is assigned below, per treatment.
         const planned = await timed('plan', () =>
           Promise.resolve(
             bridge.identityPlan(
@@ -373,7 +486,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
                   generation: key.generation,
                   attempt: key.attempt,
                   layout: entry.layout,
-                  quad: sampleQuad,
+                  quad: cardQuad,
                 },
               ],
               epoch,
@@ -387,32 +500,87 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           trace.keys.mismatch += 1;
           throw new EngineRefusal('engine key mismatch: plan');
         }
-        // What each band physically is per the control's own footer order, so
-        // a read can be compared against the baseline band for band. The
-        // engine's own role names are reported beside it, never replaced.
-        const kindOf = new Map();
-        const roleOf = new Map();
-        let slot = 0;
-        for (const request of planRegion.requests) {
-          kindOf.set(request.stripId, request.kind);
-          if (request.kind !== 'title') roleOf.set(request.stripId, CONTROL_FOOTER_ROLES[slot++] ?? 'unknown');
-        }
 
-        // 2b. Sample: A cuts the strips from the frame it located.
-        const sampled = await timed('sample', () => Promise.resolve(bridge.visionSample(planRegion.requests)));
+        // The plan's own bands, each now carrying the source quad the control
+        // would sample it from, and the control's own role for it. The engine's
+        // role is what the evidence is tagged with; the control's is reported
+        // beside it and never replaces it.
+        let footerIndex = 0;
+        const requests = planRegion.requests.map((request) => {
+          const footer = request.treatment !== 'title';
+          const role = controlRoleOf(entry.layout, request.treatment, footerIndex);
+          if (footer) footerIndex += 1;
+          return { ...request, quad: footer ? cardQuad : titleQuad, controlRole: role };
+        });
+
+        // 2b. Sample. A rail's titles are composed from the rail itself rather
+        //     than cropped from a band, so those bands never reach the sampler.
+        const rail = entry.layout === 'stack' ? railTitleStrips(oriented.stack, requests) : [];
+        const railIds = new Set(rail.map((composed) => composed.request.stripId));
+        const sampled = await timed('sample', () =>
+          Promise.resolve(
+            // The sampler takes the ABI's own fields and nothing else: the
+            // control's role and the assigned quad are the host's account of a
+            // band, and sending them is invalid input for the whole request.
+            bridge.visionSample(
+              requests
+                .filter((request) => !railIds.has(request.stripId))
+                .map(({ controlRole: _role, ...request }) => request),
+            ),
+          ),
+        );
         if (!sampled.ok) throw new EngineRefusal(fail('sample', sampled).error);
         const strips = sampled.value.strips;
-        entry.planned = planRegion.requests.length;
+        entry.planned = requests.length;
+        // How many bands the sampler actually cut. A rail composes its titles
+        // itself, so this is fewer than the plan asked for by design.
         entry.sampled = strips.length;
-        // The sampler's own account of each band: an out-of-bounds strip is
-        // reported, never clamped, and a layout whose footer is not the card's
-        // own needs this fraction before a read from it is evidence.
-        const visibleOf = new Map(strips.map((st) => [st.stripId, st.visible]));
+        const byId = new Map(strips.map((strip) => [strip.stripId, strip]));
 
-        // 2c. Copy this region's strips out before the next region is planned:
-        //     the bridge retains only the strips of the most recent sample.
-        for (const strip of strips) {
-          if (!strip.valid) continue; // out-of-bounds strips are reported, never clamped
+        // 2c. Copy the strips out in plan order, before the next region is
+        //     planned: the bridge retains only the strips of the most recent
+        //     sample. A band with no readable pixels is journalled as
+        //     unavailable with its own reason and the sampler's own account, so
+        //     a trace can say "the plan asked for six bands, four could be
+        //     read" instead of looking like the plan asked for four.
+        for (const composed of rail) {
+          entry.recStrips.push({
+            data: composed.strip.data,
+            w: composed.strip.w,
+            h: composed.strip.h,
+            stripId: composed.request.stripId,
+            kind: composed.request.kind,
+            role: composed.request.controlRole,
+            treatment: composed.request.treatment,
+            source: 'rail-reflow',
+            quadSource: 'rail',
+            // Composed from the rail's own pixels; the sampler never cut it, so
+            // it reports no visibility rather than an invented one.
+            visible: null,
+          });
+        }
+        for (const request of requests) {
+          if (railIds.has(request.stripId)) continue;
+          const named = {
+            stripId: request.stripId,
+            kind: request.kind,
+            role: request.controlRole,
+            treatment: request.treatment,
+          };
+          const strip = byId.get(request.stripId);
+          if (!strip) {
+            entry.unavailable.push({ ...named, reason: 'the sampler returned no strip for this band' });
+            continue;
+          }
+          if (!strip.valid) {
+            // Out of bounds is reported, never clamped and never read whole.
+            entry.unavailable.push({
+              ...named,
+              visible: strip.visible,
+              reason: `the sampler reported this band partly outside the card (visible ${strip.visible})`,
+            });
+            continue;
+          }
           const rgb = bridge.stripRgb(strip.index);
           if (!rgb) throw new EngineRefusal({ ok: false, error: 'rust strip failed: internal:strip-buffer' });
           trace.copies.stripsOut += 1;
@@ -422,9 +590,13 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             w: strip.width,
             h: strip.height,
             stripId: strip.stripId,
-            kind: kindOf.get(strip.stripId),
-            role: roleOf.get(strip.stripId) ?? null,
-            visible: visibleOf.get(strip.stripId),
+            kind: request.kind,
+            role: request.controlRole,
+            treatment: request.treatment,
+            source: 'bridge-sample',
+            // Which of the region's two geometries this band was cut from.
+            quadSource: request.treatment === 'title' ? (oriented.inset ? 'inset' : 'card') : 'card',
+            visible: strip.visible,
           });
         }
         bridge.releaseStrips();
@@ -443,11 +615,17 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       const record = (outcome, detail) => {
         trace.jobs.push({ ...journal(entry.job, outcome, { stage: 'read', ...detail }), ms: entry.ms });
       };
+      // Every read of the region, with the engine's own role, the control's
+      // role for the same band (`null` where the control reads no such band),
+      // where the pixels came from, and what was actually read out of them.
       const readJournal = (decoded) => ({
         reads: decoded.map((d) => ({
           stripId: d.stripId,
           kind: d.kind,
           role: d.role,
+          treatment: d.treatment,
+          source: d.source,
+          quadSource: d.quadSource,
           text: d.text,
           confidence: d.confidence,
           visible: d.visible,
@@ -464,7 +642,15 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             sampled: entry.sampled ?? 0,
             valid: entry.valid ?? null,
             decoded: entry.decoded ?? 0,
+            unavailable: (entry.unavailable ?? []).length,
           },
+          // Both source geometries this region was sampled from, as whole
+          // frame pixels: the title quad and the card quad.
+          quads: entry.quads ?? null,
+          // Bands the plan asked for that produced no readable pixels, each
+          // with the reason and the sampler's own account. Named, never
+          // deleted: a missing band stays visible in the evidence.
+          unavailable: entry.unavailable ?? [],
           reason,
         });
       };
@@ -506,6 +692,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             stripId: strip.stripId,
             kind: strip.kind,
             role: strip.role,
+            treatment: strip.treatment,
+            source: strip.source,
+            quadSource: strip.quadSource,
             visible: strip.visible,
           });
         }
@@ -533,7 +722,11 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
                 text: d.text,
                 confidence: d.confidence,
                 stripId: d.stripId,
-                visible: d.visible,
+                // The sampler's own account of the band, when the sampler cut
+                // it. A strip composed from the rail's pixels was never
+                // sampled, so it reports no fraction rather than an invented
+                // one, and the engine is told the field is absent.
+                ...(d.visible == null ? {} : { visible: d.visible }),
               })),
             ),
           ),
@@ -564,25 +757,40 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           // A picker, not a proof: the title agreed, the footer did not name
           // one printing. The tray offers the title's printings as labeled
           // alternatives and the camera crop stays on screen; nothing here
-          // preselects one and no finish is claimed. Each alternative is
-          // labelled with the catalog's own name for that printing — metadata
-          // hydrated by ID, never a guess from the read — so the picker shows
-          // the same canonical text the baseline picker shows.
-          const named = answer.candidates.map((c) => ({ scryfallId: c.scryfallId, set: c.set, num: c.number }));
+          // preselects one and no finish is claimed.
+          //
+          // The label a picker carries is the title the camera actually read
+          // (`pickerLabel` above) - the same field the control's picker fills -
+          // and no alternative carries a printing identity beyond its catalog
+          // key. The names, sets, numbers and prices in the sheet are metadata
+          // hydrated from the snapshot catalog by printing id
+          // (`scanlab/printing.mjs`). A normalized title is never presented as
+          // the card's name, and nothing here is a spelling the host guessed.
+          const label = pickerLabel(rawIndex, decodedSoFar.filter((d) => d.kind === 'title'), answer.title);
+          const named = answer.candidates.map((c) => ({
+            ...(label ? { name: label } : {}),
+            scryfallId: c.scryfallId,
+            set: c.set,
+            num: c.number,
+          }));
           result = {
             ok: false,
             number: 1,
             retry: false,
             error: 'exact printing not resolved',
-            // Exactly the title the title band read: the tray labels a
-            // picker with the card the read named, not a guess from the
-            // catalog, and preselects nothing.
+            // The engine's own normalized title: what the proof was made
+            // against, reported as such and never shown as a card's name.
             title: answer.title,
-            title_read: answer.title,
+            // The title band as the camera actually read it, or null when no
+            // title band read anything. A blank stays blank here too.
+            title_read: decodedSoFar.map((d) => d.text.trim()).find(Boolean) ?? null,
             sheet_like: true,
             title_choices: named,
             choices: named,
             alts: named.length,
+            // Whether the host could source a label at all, so a tray that ends
+            // up showing the engine's title instead is explainable.
+            title_label: label ?? null,
             via: 'rust title picker',
           };
         } else if (answer.kind === 'miss') {
@@ -614,7 +822,18 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           layout,
           rotation: oriented.rotation,
           reason: answer.reason ?? null,
-          strips: { planned: entry.planned, sampled: entry.sampled, valid: entry.valid, decoded: decodedSoFar.length },
+          strips: {
+            planned: entry.planned,
+            sampled: entry.sampled,
+            valid: entry.valid,
+            decoded: decodedSoFar.length,
+            unavailable: entry.unavailable.length,
+          },
+          // Both source geometries this region was sampled from.
+          quads: entry.quads,
+          // Bands the plan asked for that produced no readable pixels, each
+          // with its reason and the sampler's own account.
+          unavailable: entry.unavailable,
           ...readJournal(decodedSoFar),
           // Bands the recognizer read as nothing: not evidence, never proof,
           // and named here so a short tray is explainable from the trace.
@@ -627,8 +846,10 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           number: track.number,
           rotation: oriented.rotation,
           layout,
-          titles: titleReads.map((r) => [r.text, r.confidence, 1]),
+          titles: titleReads.map((r) => [r.text, r.confidence, 1, r.source]),
           footer: footerReads.map((r) => r.text),
+          // Bands of this region that produced no readable pixels.
+          unavailable: entry.unavailable.length ? entry.unavailable : undefined,
           ms: Math.round(clock.now() - t),
         });
         timings.rec_calls += footerReads.length ? 2 : 1;
@@ -646,7 +867,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         results.set(track.number, {
           ...result,
           number: track.number,
-          title_raw: titleReads.map((r) => [r.text, r.confidence, 1]),
+          title_raw: titleReads.map((r) => [r.text, r.confidence, 1, r.source]),
           footer_ocr: footerReads.map((r) => r.text),
           // A bounded, oriented preview of the owning card for every
           // unresolved row: the picker shows what was actually seen, never a

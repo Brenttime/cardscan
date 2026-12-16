@@ -1,0 +1,475 @@
+{
+  "origin": "http://127.0.0.1:18572",
+  "fixture": "/home/brenttime/scrybox-ci/lean10/dec15.jpg",
+  "cells": {
+    "baseline": {
+      "switches": {},
+      "trace": null,
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "rust": {
+      "switches": {
+        "scan.engine.vision": "rust",
+        "scan.engine.identity": "rust"
+      },
+      "trace": {
+        "mode": "rust",
+        "capture": "auto",
+        "buildId": "cardscan-bridge-0.1.0",
+        "abi": {
+          "contractVersion": 1,
+          "role": "bridge",
+          "engines": {
+            "vision": true,
+            "identity": true
+          },
+          "capabilities": [
+            "scalar",
+            "cpu"
+          ]
+        },
+        "epoch": 1,
+        "frameId": 58,
+        "outcome": "read",
+        "methods": {
+          "locate": {
+            "count": 1,
+            "ms": 30.62
+          },
+          "plan": {
+            "count": 2,
+            "ms": 0.56
+          },
+          "sample": {
+            "count": 2,
+            "ms": 21.259999999999998
+          },
+          "decode": {
+            "count": 12,
+            "ms": 0.33999999999999997
+          },
+          "resolve": {
+            "count": 2,
+            "ms": 195.99
+          },
+          "recJs": {
+            "calls": 1,
+            "strips": 12,
+            "ms": 536.47
+          }
+        },
+        "catalog": {
+          "charset": 18710,
+          "format": 1,
+          "names": 37452,
+          "printings": 104527
+        },
+        "keys": {
+          "issued": 2,
+          "applied": 2,
+          "stale": 0,
+          "mismatch": 0
+        },
+        "decisions": [
+          {
+            "number": 2,
+            "regionId": 1,
+            "trackId": 2,
+            "generation": 0,
+            "attempt": 7,
+            "layout": "paper",
+            "rotation": 0,
+            "kind": "miss",
+            "proof": false,
+            "reason": "a title read was only named by a confusion fold"
+          },
+          {
+            "number": 3,
+            "regionId": 2,
+            "trackId": 3,
+            "generation": 0,
+            "attempt": 7,
+            "layout": "inset",
+            "rotation": 90,
+            "kind": "retry",
+            "proof": false,
+            "reason": "the required bands were not all read"
+          }
+        ],
+        "jobs": [
+          {
+            "number": 1,
+            "regionId": 0,
+            "trackId": 1,
+            "generation": 0,
+            "outcome": "skipped",
+            "stage": "schedule",
+            "reason": "the region is resting until its next read"
+          },
+          {
+            "number": 2,
+            "regionId": 1,
+            "trackId": 2,
+            "generation": 0,
+            "outcome": "miss",
+            "stage": "read",
+            "attempt": 7,
+            "layout": "paper",
+            "rotation": 0,
+            "reason": "a title read was only named by a confusion fold",
+            "strips": {
+              "planned": 6,
+              "sampled": 6,
+              "valid": 6,
+              "decoded": 6,
+              "unavailable": 0
+            },
+            "quads": {
+              "title": [
+                [
+                  631,
+                  634
+                ],
+                [
+                  979,
+                  629
+                ],
+                [
+                  988,
+                  1105
+                ],
+                [
+                  638,
+                  1113
+                ]
+              ],
+              "card": [
+                [
+                  631,
+                  634
+                ],
+                [
+                  979,
+                  629
+                ],
+                [
+                  988,
+                  1105
+                ],
+                [
+                  638,
+                  1113
+                ]
+              ]
+            },
+            "unavailable": [],
+            "reads": [
+              {
+                "stripId": "e1r1t2:title:0",
+                "kind": "title",
+                "role": "title",
+                "treatment": "title",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "Denronte Consultation",
+                "confidence": 0.8956919312477112,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r1t2:title:1",
+                "kind": "title",
+                "role": "title",
+                "treatment": "title",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "Denrente Consultation",
+                "confidence": 0.9197829961776733,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r1t2:footer:0",
+                "kind": "collector",
+                "role": "collector",
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "0004",
+                "confidence": 0.9807900190353394,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r1t2:footer:1",
+                "kind": "collector",
+                "role": "collector",
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "0004",
+                "confidence": 0.989055871963501,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r1t2:footer:2",
+                "kind": "set",
+                "role": "set",
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "SLCEN",
+                "confidence": 0.9320729374885559,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r1t2:footer:3",
+                "kind": "set",
+                "role": "set",
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "SLC·EN",
+                "confidence": 0.9133803844451904,
+                "visible": 1
+              }
+            ],
+            "discarded": [],
+            "ms": 22
+          },
+          {
+            "number": 3,
+            "regionId": 2,
+            "trackId": 3,
+            "generation": 0,
+            "outcome": "retry",
+            "stage": "read",
+            "attempt": 7,
+            "layout": "inset",
+            "rotation": 90,
+            "reason": "the required bands were not all read",
+            "strips": {
+              "planned": 6,
+              "sampled": 6,
+              "valid": 6,
+              "decoded": 6,
+              "unavailable": 0
+            },
+            "quads": {
+              "title": [
+                [
+                  1825,
+                  1246
+                ],
+                [
+                  1829,
+                  936
+                ],
+                [
+                  2254,
+                  945
+                ],
+                [
+                  2250,
+                  1254
+                ]
+              ],
+              "card": [
+                [
+                  1810,
+                  1263
+                ],
+                [
+                  1814,
+                  919
+                ],
+                [
+                  2285,
+                  928
+                ],
+                [
+                  2281,
+                  1272
+                ]
+              ]
+            },
+            "unavailable": [],
+            "reads": [
+              {
+                "stripId": "e1r2t3:title:0",
+                "kind": "title",
+                "role": "title",
+                "treatment": "title",
+                "source": "bridge-sample",
+                "quadSource": "inset",
+                "text": "Ashnod's Altar",
+                "confidence": 0.9805683493614197,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r2t3:title:1",
+                "kind": "title",
+                "role": "title",
+                "treatment": "title",
+                "source": "bridge-sample",
+                "quadSource": "inset",
+                "text": "Ashnod's Altar",
+                "confidence": 0.9947418570518494,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r2t3:footer:0",
+                "kind": "set",
+                "role": null,
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "10160",
+                "confidence": 0.4541442394256592,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r2t3:footer:1",
+                "kind": "set",
+                "role": null,
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "M0144",
+                "confidence": 0.4945653975009918,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r2t3:footer:2",
+                "kind": "collector",
+                "role": null,
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "",
+                "confidence": 0,
+                "visible": 1
+              },
+              {
+                "stripId": "e1r2t3:footer:3",
+                "kind": "collector",
+                "role": null,
+                "treatment": "footer",
+                "source": "bridge-sample",
+                "quadSource": "card",
+                "text": "",
+                "confidence": 0,
+                "visible": 1
+              }
+            ],
+            "discarded": [
+              {
+                "stripId": "e1r2t3:footer:2",
+                "kind": "collector",
+                "role": null
+              },
+              {
+                "stripId": "e1r2t3:footer:3",
+                "kind": "collector",
+                "role": null
+              }
+            ],
+            "ms": 13
+          }
+        ],
+        "pass": {
+          "bound": {
+            "maxJobs": 8,
+            "deadlineMs": 5000,
+            "maxStrips": 24
+          },
+          "examined": 2,
+          "skipped": 1,
+          "ocrCalls": 1
+        },
+        "copies": {
+          "frameIn": 14745600,
+          "stripsOut": 12,
+          "rgbOut": 537552
+        },
+        "located": 3,
+        "scheduled": 3,
+        "layouts": [
+          "standard",
+          "standard",
+          "standard"
+        ],
+        "total_ms": 800
+      },
+      "tray": "Scanned · 1\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "mixed-v": {
+      "switches": {
+        "scan.engine.vision": "rust"
+      },
+      "trace": {
+        "mode": "js",
+        "requested": {
+          "vision": "rust",
+          "identity": "js",
+          "provider": "cpu"
+        },
+        "fallbacks": [
+          {
+            "role": "vision+identity",
+            "requested": "rust scene",
+            "served": "js",
+            "reason": "the v1 Rust scene serves a read only when both roles are selected; mixed-role runs keep the JS baseline"
+          }
+        ]
+      },
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "mixed-i": {
+      "switches": {
+        "scan.engine.identity": "rust"
+      },
+      "trace": {
+        "mode": "js",
+        "requested": {
+          "vision": "js",
+          "identity": "rust",
+          "provider": "cpu"
+        },
+        "fallbacks": [
+          {
+            "role": "vision+identity",
+            "requested": "rust scene",
+            "served": "js",
+            "reason": "the v1 Rust scene serves a read only when both roles are selected; mixed-role runs keep the JS baseline"
+          }
+        ]
+      },
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    },
+    "rollback": {
+      "trace": null,
+      "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil",
+      "rows": [
+        "Choose printing\nAshnod's Altar\n18 printings\n1\nFoil",
+        "Printing\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil",
+        "Choose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      ]
+    }
+  }
+}

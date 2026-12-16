@@ -1,0 +1,234 @@
+{
+  "origin": "http://127.0.0.1:18572",
+  "budgetMs": 90000,
+  "frames": {
+    "dec15": {
+      "fixture": "/home/brenttime/scrybox-ci/lean10/dec15.jpg",
+      "control": {
+        "rows": [
+          {
+            "title": "Ashnod's Altar",
+            "meta": "18 printings",
+            "choice": true,
+            "preview": true
+          },
+          {
+            "title": "Demonic Consultation",
+            "meta": "SLC · #4",
+            "choice": false,
+            "preview": true
+          },
+          {
+            "title": "FIELD OF THE DEAD",
+            "meta": "7 printings",
+            "choice": true,
+            "preview": true
+          }
+        ],
+        "tray": "Scanned · 3\n$9.11\nChoose printing\nAshnod's Altar\n18 printings\n1\nFoil\nPrinting\n$9.11\nDemonic Consultation\nSLC · #4\nSecret Lair Countdown\n1\nFoil\nChoose printing\nFIELD OF THE DEAD\n7 printings\n1\nFoil"
+      },
+      "candidate": {
+        "rows": [
+          {
+            "title": "ashnod s altar",
+            "meta": "18 printings",
+            "choice": true,
+            "preview": true
+          }
+        ],
+        "tray": "Scanned · 1\nChoose printing\nashnod s altar\n18 printings\n1\nFoil",
+        "trace": {
+          "mode": "rust",
+          "buildId": "cardscan-bridge-0.1.0",
+          "abi": {
+            "contractVersion": 1,
+            "role": "bridge",
+            "engines": {
+              "vision": true,
+              "identity": true
+            },
+            "capabilities": [
+              "scalar",
+              "cpu"
+            ]
+          },
+          "epoch": 1,
+          "frameId": 635,
+          "outcome": "read",
+          "methods": {
+            "locate": {
+              "count": 1,
+              "ms": 16.34
+            },
+            "plan": {
+              "count": 1,
+              "ms": 0.2
+            },
+            "sample": {
+              "count": 1,
+              "ms": 8.89
+            },
+            "decode": {
+              "count": 6,
+              "ms": 0.18999999999999997
+            },
+            "resolve": {
+              "count": 1,
+              "ms": 0.09
+            },
+            "recJs": {
+              "calls": 1,
+              "strips": 6,
+              "ms": 286.2
+            }
+          },
+          "catalog": {
+            "charset": 18710,
+            "format": 1,
+            "names": 37452,
+            "printings": 104527
+          },
+          "keys": {
+            "issued": 1,
+            "applied": 1,
+            "stale": 0,
+            "mismatch": 0
+          },
+          "decisions": [
+            {
+              "number": 1,
+              "regionId": 0,
+              "trackId": 1,
+              "generation": 0,
+              "attempt": 46,
+              "layout": "stack",
+              "rotation": 0,
+              "kind": "retry",
+              "proof": false,
+              "reason": "the required bands were not all read"
+            }
+          ],
+          "jobs": [
+            {
+              "number": 2,
+              "regionId": 1,
+              "trackId": 2,
+              "generation": 0,
+              "outcome": "skipped",
+              "stage": "schedule",
+              "reason": "the region is resting until its next read"
+            },
+            {
+              "number": 3,
+              "regionId": 2,
+              "trackId": 3,
+              "generation": 0,
+              "outcome": "skipped",
+              "stage": "schedule",
+              "reason": "the region is resting until its next read"
+            },
+            {
+              "number": 1,
+              "regionId": 0,
+              "trackId": 1,
+              "generation": 0,
+              "outcome": "retry",
+              "stage": "read",
+              "attempt": 46,
+              "layout": "stack",
+              "rotation": 0,
+              "reason": "the required bands were not all read",
+              "strips": {
+                "planned": 6,
+                "sampled": 6,
+                "valid": 6,
+                "decoded": 6
+              },
+              "reads": [
+                {
+                  "stripId": "e1r0t1:title:0",
+                  "kind": "title",
+                  "role": null,
+                  "text": "Q",
+                  "confidence": 0.2763027250766754,
+                  "visible": 1
+                },
+                {
+                  "stripId": "e1r0t1:title:1",
+                  "kind": "title",
+                  "role": null,
+                  "text": "",
+                  "confidence": 0,
+                  "visible": 1
+                },
+                {
+                  "stripId": "e1r0t1:footer:0",
+                  "kind": "set",
+                  "role": "collector",
+                  "text": "ONLE",
+                  "confidence": 0.3200412094593048,
+                  "visible": 1
+                },
+                {
+                  "stripId": "e1r0t1:footer:1",
+                  "kind": "set",
+                  "role": "collector",
+                  "text": "SNELE",
+                  "confidence": 0.32018518447875977,
+                  "visible": 1
+                },
+                {
+                  "stripId": "e1r0t1:footer:2",
+                  "kind": "collector",
+                  "role": "set",
+                  "text": "MRTE",
+                  "confidence": 0.18148241937160492,
+                  "visible": 1
+                },
+                {
+                  "stripId": "e1r0t1:footer:3",
+                  "kind": "collector",
+                  "role": "set",
+                  "text": "MRCEEe",
+                  "confidence": 0.24470414221286774,
+                  "visible": 1
+                }
+              ],
+              "discarded": [
+                {
+                  "stripId": "e1r0t1:title:1",
+                  "kind": "title",
+                  "role": null
+                }
+              ],
+              "ms": 39
+            }
+          ],
+          "pass": {
+            "bound": {
+              "maxJobs": 8,
+              "deadlineMs": 5000,
+              "maxStrips": 24
+            },
+            "examined": 1,
+            "skipped": 2,
+            "ocrCalls": 1
+          },
+          "copies": {
+            "frameIn": 14745600,
+            "stripsOut": 6,
+            "rgbOut": 238464
+          },
+          "located": 3,
+          "scheduled": 3,
+          "layouts": [
+            "standard",
+            "standard",
+            "standard"
+          ],
+          "total_ms": 343
+        }
+      }
+    }
+  }
+}

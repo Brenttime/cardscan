@@ -1552,6 +1552,7 @@
   "fastscan.undone": "Moved back from {where}",
   "fastscan.undoFailed": "Undo failed",
   "fastscan.loadingPrintings": "Loading printings…",
+  "fastscan.nameUnavailable": "Name unavailable",
   "fastscan.modeToggle": "Switch scan mode (Single / Auto)",
   "fastscan.autoStart": "Start auto scanning",
   "fastscan.autoStop": "Stop auto scanning",

@@ -131,7 +131,7 @@ const TrayCard = memo(function TrayCard({ row, lab, dest, t, onEdit, onDismiss, 
           {price != null && <span className="fs-card-price">{estPrefix(isEstimated(row.card), price)}{priceText(price, 'USD')}</span>}
           {row.sent && <span className="fs-card-badge"><Check size={14} /></span>}
         </div>
-        <div className="fs-card-name">{displayName(row.card)}</div>
+        <div className="fs-card-name">{displayName(row.card) || t('fastscan.nameUnavailable')}</div>
         <div className="fs-card-meta">{row.needsChoice ? (lab ? `${row.choose.length} printings` : choiceLabel(row.choose)) : `${String(row.card.set_id || '').toUpperCase()} · #${row.card.number}${row.guess ? ` · ${t('fastscan.guessed')}` : ''}`}</div>
         {lab && row.card.set_name && <div className="lab-set-name">{row.card.set_name}</div>}
         {!row.sent && (

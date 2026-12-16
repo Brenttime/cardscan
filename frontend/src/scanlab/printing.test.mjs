@@ -78,3 +78,25 @@ test('capped search on an already proven title shows every exact print including
   assert.equal(picked.choose, list);
   assert.equal(await loadPrintings(picked), list);
 });
+
+// A rust row's candidates carry a catalog key, not a card's name. The name is
+// the title the camera read, or nothing until metadata arrives; the engine's
+// normalized `title` is what the proof was checked against, never a spelling
+// anyone printed, so it is not a name.
+test('a picker row is named by the camera read, never by a normalized title', () => {
+  const candidates = [
+    { scryfallId: 'a1', set: 'ema', num: '233' },
+    { scryfallId: 'b2', set: 'mh2', num: '080' },
+  ];
+  const [read] = labChoiceHits([{ ok: false, title: 'clear skies', title_read: 'Clear Skies', choices: candidates }]);
+  assert.equal(read.card.name, 'Clear Skies');
+  const [blank] = labChoiceHits([{ ok: false, title: 'clear skies', title_read: null, choices: candidates }]);
+  assert.equal(blank.card.name, null, 'no name is invented when nothing was read');
+  const [mixed] = labChoiceHits([
+    {
+      ok: false, title: 'clear skies', title_read: 'Clear Skies',
+      choices: [{ ...candidates[0], name: 'Clear Skies' }, { ...candidates[1], name: 'Field of the Dead' }],
+    },
+  ]);
+  assert.equal(mixed.card.name, 'Clear Skies', 'contradictory candidate names are not a name either');
+});
