@@ -1,0 +1,13 @@
+/* Imported only by the isolated Lab entry. Keep full set names readable on phones. */
+.lab-printings, .lab-printings .fs-sheet-head { background: var(--bg-secondary); }
+.lab-printings .fs-sheet-head { position: sticky; top: -16px; z-index: 5; padding: 16px 0 10px; margin: -16px 0 2px; }
+.lab-printings .is-current { scroll-margin-top: 76px; }
+.fs-sheet-grid { grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr)); }
+.fs-card-name, .fs-card-meta { white-space: normal; overflow-wrap: anywhere; }
+.fs-card-quick { flex-wrap: wrap; }
+.fs-print:disabled { cursor: not-allowed; opacity: .7; }
+.lab-no-art { display: grid; height: 100%; place-items: center; color: var(--text-secondary); font-size: 12px; }
+.lab-camera-preview { display: block; width: 100%; height: 100%; object-fit: cover; }
+.lab-quote { font-size: 12px; font-weight: 600; color: #ffb27a; }
+.lab-print-error { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 13px; }
+.lab-set-name { color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }

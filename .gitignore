@@ -1,17 +1,14 @@
-# Local runtime and generated files; never push scans, collection history,
-# cached Scryfall data/art, or the virtual environment.
-/.venv/
+app/
+app.old/
+workspace/
+certs/
+.venv/
+.env*
+node_modules/
+frontend/dist*/
+frontend/public/ort/
 __pycache__/
-*.py[cod]
-.pytest_cache/
-/node_modules/
-/data/
-/out/
-/history/
-/library/
-/server.log
-/server.pid
-/report.json
-*.tmp
-.env
-.env.*
+*.pyc
+catalog.new
+tray-*.png
+picked-*.png

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scrybox Scan Lab</title>
+<style>
+:root{--bg:#101214;--panel:#181b1f;--line:#2a2f36;--fg:#e6e8eb;--dim:#8b939c;--ok:#3ecf72;--warn:#f0b429;--bad:#ff5c5c;--acc:#5aa9ff;--tot:#b48cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:15px;margin:0 8px 0 0}
+input,select,textarea,button{background:#0c0e10;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
+button{cursor:pointer;background:#222831}button:hover{border-color:var(--acc)}button.pri{background:#1f4f86;border-color:#2c6bb5}button.danger{background:#5a1f1f}
+.badge{padding:2px 8px;border-radius:10px;background:#2a2f36;color:var(--dim)}.badge.live{background:#173d26;color:var(--ok)}
+main{flex:1;display:flex;min-height:0}
+#left{flex:1.35;display:flex;flex-direction:column;border-right:1px solid var(--line);min-width:0}
+#left .bar{display:flex;gap:6px;padding:6px;border-bottom:1px solid var(--line);align-items:center;flex-wrap:wrap}
+iframe{flex:1;border:0;width:100%;background:#000}
+#right{flex:1;display:flex;flex-direction:column;min-width:380px}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:8px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px}.stat b{font-size:18px;display:block}.stat span{color:var(--dim);font-size:11px}
+nav{display:flex;border-bottom:1px solid var(--line)}nav button{border:0;border-radius:0;background:none;padding:8px 12px;color:var(--dim)}nav button.on{color:var(--fg);border-bottom:2px solid var(--acc)}
+.tab{flex:1;overflow:auto;display:none;padding:8px}.tab.on{display:block}
+table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:3px 5px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--dim);font-weight:500;position:sticky;top:0;background:var(--bg)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.dim{color:var(--dim)}
+tr.add td{background:#13261a}tr.mark td{background:#2a2410}
+#chat{display:flex;flex-direction:column;height:100%}#msgs{flex:1;overflow:auto}
+.msg{margin:4px 0;padding:6px 8px;border-radius:8px;background:var(--panel);white-space:pre-wrap}.msg.totoro{border-left:3px solid var(--tot)}.msg.brent{border-left:3px solid var(--acc)}.msg.sys{color:var(--dim);background:none;padding:2px 8px}
+.row{display:flex;gap:6px;margin-top:6px}.row textarea{flex:1}
+textarea{width:100%}
+.marks button{font-size:12px}
+.small{font-size:11px}
+@media(max-width:850px){
+ body{height:auto;min-height:100dvh}main{display:block}#left,#right{min-width:0;width:100%}
+ header{padding:8px;gap:6px}header h1{margin:0}#runName{order:2;flex:1;min-width:7em;width:8em}#runPick{order:3;max-width:47%}#conn{display:none}
+ #runBadge{max-width:22vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+ #left .bar{flex-wrap:nowrap;overflow-x:auto}#left .bar>*{flex:none;white-space:nowrap}
+ iframe{flex:none;height:clamp(490px,75dvh,750px)}#right{height:80dvh}nav{overflow-x:auto}nav button{white-space:nowrap}
+ #stats{grid-template-columns:repeat(3,minmax(0,1fr))}input,textarea,select{font-size:16px}button{min-height:36px}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>🌿 Scan Lab</h1>
+  <span id="runBadge" class="badge">no run</span>
+  <input id="runName" placeholder="run name (e.g. fra-fullart-pairs)" size="26">
+  <button id="series" title="Five 8-second Auto trials. Resets only trial rows between tests. Click again to end after this test.">5× test</button>
+  <button class="pri" id="trial" title="Test Auto in an empty tray for 8 seconds. No video recorded.">8s trial</button>
+  <button class="pri" id="btnStart">Start run</button>
+  <button class="danger" id="btnStop">Stop run</button>
+  <select id="runPick" title="Review a past run"></select>
+  <span class="dim small" id="conn">connecting…</span>
+</header>
+<main>
+  <section id="left">
+    <div class="bar">
+      <button id="btnSnap" title="Save the scanner's current camera frame into the run">📸 Snapshot</button>
+      <label class="small">Record <select id="recFps"><option value="0">off</option><option value="1">1 fps</option><option value="2">2 fps</option><option value="4">4 fps</option></select></label>
+      <span class="dim small" id="camInfo"></span>
+      <span style="flex:1"></span>
+      <button id="btnBuild" class="pri" title="Rebuild the scanner from this checkout and reload">⚙ Rebuild</button>
+      <span class="dim small" id="buildInfo"></span>
+      <button id="btnReload" title="Hard-reload the scanner (fresh worker + index)">↻ Reload</button>
+      <button id="btnPop" title="Open the app in its own window">⧉ Pop out</button>
+    </div>
+    <iframe id="app" src="/" allow="camera; microphone; fullscreen; clipboard-read; clipboard-write"></iframe>
+  </section>
+  <section id="right">
+    <div id="stats"></div>
+    <nav>
+      <button data-tab="live" class="on">Live passes</button>
+      <button data-tab="cards">Cards</button>
+      <button data-tab="expected">Expected / score</button>
+      <button data-tab="chat">Chat &amp; notes</button>
+    </nav>
+    <div class="tab on" id="tab-live">
+      <label class="small"><input type="checkbox" id="hideEmpty" checked> hide no-card passes</label>
+      <table><thead><tr><th>time</th><th>outcome</th><th>by</th><th>local</th><th>title / printing</th><th>age</th><th>ms</th></tr></thead><tbody id="passes"></tbody></table>
+    </div>
+    <div class="tab" id="tab-cards">
+      <table><thead><tr><th>#</th><th>card</th><th>printing</th><th>by</th><th>waited</th><th>passes</th><th>via</th></tr></thead><tbody id="cards"></tbody></table>
+    </div>
+    <div class="tab" id="tab-expected">
+      <p class="dim small">One physical presentation per line, in order. Formats: <code>Lightning Bolt</code>, <code>Lightning Bolt | m11 149</code>, <code>2x Opt | eld 59</code>. Saved to the run.</p>
+      <textarea id="expected" rows="8" placeholder="Shock | m21 159&#10;Shock | m21 159&#10;Swords to Plowshares | sta 10"></textarea>
+      <div class="row"><button id="btnSaveExp">Save expected</button></div>
+      <h4>Score (budget 1,000 ms, first add must be correct)</h4>
+      <div id="scoreSum"></div>
+      <table><thead><tr><th>#</th><th>expected</th><th>first add</th><th>waited</th><th>verdict</th></tr></thead><tbody id="score"></tbody></table>
+    </div>
+    <div class="tab" id="tab-chat">
+      <div id="chat">
+        <div class="marks row">
+          <button data-m="wrong">✗ wrong card</button><button data-m="slow">⏱ slow</button><button data-m="missed">∅ missed</button><button data-m="swap">↻ swapped card</button><button data-m="dup">⧉ duplicate</button><button data-m="good">✓ good</button>
+        </div>
+        <div id="msgs"></div>
+        <div class="row"><textarea id="note" rows="2" placeholder="Note for Totoro (Enter to send, Shift+Enter newline)"></textarea><button id="btnSend">Send</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="lab.js"></script>
+</body>
+</html>

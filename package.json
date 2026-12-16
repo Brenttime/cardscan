@@ -1,0 +1,10 @@
+{
+  "name": "cardscan",
+  "private": true,
+  "scripts": {
+    "setup": "npm ci --prefix frontend",
+    "build": "bash build.sh",
+    "test": "bash test.sh",
+    "start": "python3 server.py"
+  }
+}

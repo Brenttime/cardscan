@@ -1,6 +1,1 @@
-numpy>=2.0,<3
-Pillow>=11,<13
-onnxruntime>=1.23,<2
-rapidocr==3.9.2
-rapidfuzz==3.14.3
-requests>=2.32,<3
+aiohttp==3.14.5
