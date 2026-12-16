@@ -13,7 +13,7 @@
 //! JSON or base64. Strings on the wire carry only metadata: frame numbers,
 //! layout names, catalog text and decoded reads.
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell, RefMut};
 
 use wasm_bindgen::prelude::*;
 
@@ -83,6 +83,14 @@ pub fn check_frame_meta(
 /// On success the return value is the lane-A codec byte stream of the tracked
 /// regions (a `Uint8Array`); on failure it is the boundary envelope JSON
 /// string, exactly as every other engine call answers.
+///
+/// The argument list is the frozen host boundary: pixels plus the frame stamp
+/// and layout the contract names, so it cannot be regrouped into a struct
+/// without changing what `bridge.mjs` passes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the v1 export signature is frozen for the host's JS call site"
+)]
 #[wasm_bindgen]
 #[must_use]
 pub fn vision_locate(
@@ -95,35 +103,27 @@ pub fn vision_locate(
     stride_bytes: u32,
     mode: &str,
 ) -> JsValue {
-    let ids = (
+    let (Some(epoch), Some(frame_id), Some(captured_ms)) = (
         exact_u64(epoch),
         exact_u64(frame_id),
         exact_u64(captured_ms),
-    );
-    let (epoch, frame_id, captured_ms) = match ids {
-        (Some(epoch), Some(frame_id), Some(captured_ms)) => (epoch, frame_id, captured_ms),
-        _ => {
-            let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
-            return envelope_json(&Err::<Vec<u8>, _>(err));
-        }
+    ) else {
+        let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
+        return envelope_json(&Err::<Vec<u8>, _>(err));
     };
     let outcome = ENGINE.with(|engine| {
-        let mut engine = match engine.try_borrow_mut() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
-            }
-        };
-        engine.locate(
-            epoch,
-            frame_id,
-            captured_ms,
-            width,
-            height,
-            stride_bytes,
-            mode,
-            pixels,
-        )
+        borrow_engine_mut(engine).and_then(|mut engine| {
+            engine.locate(
+                epoch,
+                frame_id,
+                captured_ms,
+                width,
+                height,
+                stride_bytes,
+                mode,
+                pixels,
+            )
+        })
     });
     match outcome {
         Ok(bytes) => js_sys::Uint8Array::from(&bytes[..]).into(),
@@ -139,11 +139,7 @@ pub fn vision_locate(
 pub fn vision_sample(requests_json: &str) -> String {
     let outcome = parse_requests(requests_json).and_then(|requests| {
         ENGINE.with(|engine| {
-            let mut engine = match engine.try_borrow_mut() {
-                Ok(engine) => engine,
-                Err(_) => return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant")),
-            };
-            engine.sample(&requests)
+            borrow_engine_mut(engine).and_then(|mut engine| engine.sample(&requests))
         })
     });
     boundary_json(&outcome)
@@ -166,14 +162,9 @@ pub fn strip_rgb(index: u32) -> Option<Vec<u8>> {
 #[must_use]
 pub fn release_strips() -> String {
     let outcome = ENGINE.with(|engine| {
-        let mut engine = match engine.try_borrow_mut() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
-            }
-        };
-        engine.release_strips();
-        Ok(())
+        borrow_engine_mut(engine).map(|mut engine| {
+            engine.release_strips();
+        })
     });
     boundary_json(&outcome)
 }
@@ -184,13 +175,7 @@ pub fn release_strips() -> String {
 #[must_use]
 pub fn identity_load(dump: &str, dictionary: &str) -> String {
     let outcome = ENGINE.with(|engine| {
-        let mut engine = match engine.try_borrow_mut() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
-            }
-        };
-        engine.load(dump, dictionary)
+        borrow_engine_mut(engine).and_then(|mut engine| engine.load(dump, dictionary))
     });
     boundary_json(&outcome)
 }
@@ -201,12 +186,9 @@ pub fn identity_load(dump: &str, dictionary: &str) -> String {
 #[wasm_bindgen]
 #[must_use]
 pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
-    let (epoch, frame_id) = match (exact_u64(epoch), exact_u64(frame_id)) {
-        (Some(epoch), Some(frame_id)) => (epoch, frame_id),
-        _ => {
-            let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
-            return boundary_json(&Err::<serde_json::Value, _>(err));
-        }
+    let (Some(epoch), Some(frame_id)) = (exact_u64(epoch), exact_u64(frame_id)) else {
+        let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
+        return boundary_json(&Err::<serde_json::Value, _>(err));
     };
     let outcome = serde_json::from_str::<Vec<PlanRegion>>(regions_json)
         .map_err(|err| {
@@ -214,7 +196,7 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
         })
         .and_then(|regions| {
             ENGINE.with(|engine| {
-                let engine = borrow_engine(&engine)?;
+                let engine = borrow_engine(engine)?;
                 engine.plan(&regions, epoch, frame_id)
             })
         });
@@ -225,6 +207,14 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
 /// the raw model output row for the whole batch as f32 (transferable);
 /// `steps` and `classes` are the model's output dimensions and `batch_index`
 /// selects this strip's row.
+///
+/// `charset_json` is the one optional argument: wasm-bindgen implements
+/// `OptionFromWasmAbi` only for an owned `String`, so it cannot be borrowed
+/// even though the body only reads it.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional export argument only as an owned String"
+)]
 #[wasm_bindgen]
 #[must_use]
 pub fn identity_decode(
@@ -252,7 +242,7 @@ pub fn identity_decode(
             None => None,
         };
         ENGINE.with(|engine| {
-            let engine = borrow_engine(&engine)?;
+            let engine = borrow_engine(engine)?;
             engine.decode(logits, steps, classes, batch_index, charset.as_deref())
         })
     })();
@@ -274,7 +264,7 @@ pub fn identity_resolve(key_json: &str, layout: &str, reads_json: &str) -> Strin
             EngineError::with_key(OutcomeCode::InvalidInput, format!("reads: {err}"))
         })?;
         ENGINE.with(|engine| {
-            let engine = borrow_engine(&engine)?;
+            let engine = borrow_engine(engine)?;
             engine.resolve(&key, layout, &reads)
         })
     })();
@@ -287,23 +277,27 @@ pub fn identity_resolve(key_json: &str, layout: &str, reads_json: &str) -> Strin
 #[must_use]
 pub fn engine_reset() -> String {
     let outcome = ENGINE.with(|engine| {
-        let mut engine = match engine.try_borrow_mut() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
-            }
-        };
-        engine.reset();
-        Ok(())
+        borrow_engine_mut(engine).map(|mut engine| {
+            engine.reset();
+        })
     });
     boundary_json(&outcome)
 }
 
 /// Borrow the engine for a read-only call, mapping a nested borrow (a host
 /// bug: the host serialises engine calls) to `internal`.
-fn borrow_engine(engine: &RefCell<Engine>) -> Result<std::cell::Ref<'_, Engine>, EngineError> {
+fn borrow_engine(engine: &RefCell<Engine>) -> Result<Ref<'_, Engine>, EngineError> {
     engine
         .try_borrow()
+        .map_err(|_| EngineError::with_key(OutcomeCode::Internal, "reentrant"))
+}
+
+/// Borrow the engine for a call that mutates it, with the same mapping: a
+/// nested borrow means the host called into the boundary re-entrantly, which
+/// is answered `internal` rather than panicked on.
+fn borrow_engine_mut(engine: &RefCell<Engine>) -> Result<RefMut<'_, Engine>, EngineError> {
+    engine
+        .try_borrow_mut()
         .map_err(|_| EngineError::with_key(OutcomeCode::Internal, "reentrant"))
 }
 

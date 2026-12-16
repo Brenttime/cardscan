@@ -115,8 +115,7 @@ fn column_green(frame: &FrameView<'_>, h: &Homography, x: f64, y: f64) -> Option
         return None;
     }
     let meta = frame.meta();
-    let offset =
-        yi as usize * meta.stride_bytes + xi as usize * meta.bytes_per_pixel() + 1;
+    let offset = yi as usize * meta.stride_bytes + xi as usize * meta.bytes_per_pixel() + 1;
     Some(f64::from(frame.data()[offset]))
 }
 
@@ -284,7 +283,10 @@ mod tests {
         }
         let frame = crate::FrameView::try_new(meta(600, 800), &data).unwrap();
         let o = detect(&frame, &QUAD, false);
-        assert!(o.ambiguous, "two equally supported turns must stay unresolved");
+        assert!(
+            o.ambiguous,
+            "two equally supported turns must stay unresolved"
+        );
         assert_eq!(o.confidence, 0.0);
     }
 
@@ -316,7 +318,11 @@ mod tests {
         ];
         let o = detect(&frame, &quad, true);
         assert!(!o.ambiguous, "a side footer singles out one turn");
-        assert_eq!(o.rotation, RotationCw::Deg90, "footer on the right means 90 CW");
+        assert_eq!(
+            o.rotation,
+            RotationCw::Deg90,
+            "footer on the right means 90 CW"
+        );
         assert_eq!(o.quad, quad, "no turn: the input cycle is kept");
     }
 

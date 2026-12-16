@@ -129,13 +129,13 @@ impl RegionTracker {
     ///
     /// Matching rules (port of `ownership.mjs::associate`, tightened):
     ///
-    /// * a region with no prior place within [`GATE`] opens a fresh track;
-    /// * a region with exactly one prior place within [`GATE`] matches it, when
+    /// * a region with no prior place within `GATE` opens a fresh track;
+    /// * a region with exactly one prior place within `GATE` matches it, when
     ///   the global greedy assignment (smallest distance first, one-to-one)
     ///   also selects it;
     /// * a region with several candidate places is matched only when its best
     ///   candidate is decisively closer than the runner-up (by more than
-    ///   [`DECISIVE_RATIO`]); otherwise the result is [`Association::Ambiguous`]
+    ///   `DECISIVE_RATIO`); otherwise the result is [`Association::Ambiguous`]
     ///   and the observation updates *nothing* — no track place, no signature,
     ///   no identity. A contested place must never leak a prior identity into
     ///   a new card (or vice versa), so the host sees `Ambiguous` and must not
@@ -210,14 +210,7 @@ impl RegionTracker {
                     let best = many[0].0;
                     let second = many[1].0;
                     if second > best * DECISIVE_RATIO {
-                        self.decide(
-                            ri,
-                            match_of[ri],
-                            &places,
-                            &sigs,
-                            &mut result,
-                            &mut matched,
-                        );
+                        self.decide(ri, match_of[ri], &places, &sigs, &mut result, &mut matched);
                     } else {
                         result[ri] = Association::Ambiguous;
                     }

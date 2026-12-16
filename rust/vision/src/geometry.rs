@@ -141,7 +141,8 @@ pub fn order_quad(pts: &[Point; 4]) -> Quad {
 /// An 8-coefficient homography `[a, b, c, d, e, f, g, h]` mapping a source
 /// plane to a destination plane projectively (the `h22` term is fixed to 1).
 ///
-/// Obtained from [`get_perspective_transform`]; applied with [`project`].
+/// Obtained from [`get_perspective_transform`]; applied with
+/// [`Homography::project`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Homography(pub [f64; 8]);
 
