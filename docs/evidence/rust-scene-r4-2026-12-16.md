@@ -8,11 +8,13 @@ Branch `swarm/integrated-r4` @ `182f76b` (merge `f6fb41c` = C's R3 + B's
 566,779 B, md5 `b5534f42fec3abefd4cadfa9b9b907e1`, copied to `app/engine/` by
 `bash build.sh`; frontend rebuilt with `npm run build` (exit 0).
 
-Raw evidence on the CI host: `evidence/single-r4-merged.json` (Single + Auto,
-run log `/tmp/r4-single2.log`), `evidence/single-r4.json` (the same suite
-against the pre-merge WASM — kept because it is where defect 1 below was
-found), `evidence/optin-r4.json` (opt-in matrix, `/tmp/r4-matrix.log`),
-`evidence/parity-r4.json` (control-vs-candidate differential).
+Raw evidence, copied into this tree as `docs/evidence/r4-*.json`:
+`r4-single-r4-merged.json` (Single + Auto against the merged WASM, run log
+`/tmp/r4-single2.log`), `r4-single-r4.json` (the same suite against the stale
+WASM — kept because it is where defect 3 was found), `r4-optin-r4.json` (opt-in
+matrix, `/tmp/r4-matrix.log`), `r4-parity-r4.json` (control-vs-candidate
+differential with this lane's host) and `r4-parity-r3host-mergedwasm.json` (the
+same differential with this lane's host reverted to `f6fb41c`).
 
 ## Defects found and fixed
 
@@ -20,13 +22,13 @@ found), `evidence/optin-r4.json` (opt-in matrix, `/tmp/r4-matrix.log`),
 |---|---|---|---|
 | 1 | Every band of a region was cut from one quad. The plan emits six bands and one `region.quad` (`rust/bridge/src/engine.rs::plan`), so an inset's footer bands were sampled inside the fitted text box — which is how rules text gets read as a footer line — and a rail's title bands were crops of a rail that cannot hold upright letters. | `prepare` fits orientation **once** per region, keeps the region's two geometries apart (`quads.title` = the fitted inset, else the oriented card; `quads.card` = the oriented card) and assigns each planned band the quad the control would sample it from (`regionRead.mjs` `readRegion`). | `single-r4-merged.json`, region 2 (`inset`, rot 90): `quads.title [[1825,1246],[1829,936],[2254,945],[2250,1254]]` vs `quads.card [[1810,1263],[1814,919],[2285,928],[2281,1272]]`, and its two title reads carry `quadSource: inset` while all four footer reads carry `quadSource: card`. |
 | 2 | A stacked rail's title bands were band crops. The control composes them with `findStack`/`reflow` because a rail's letters are upright inside a column, not inside a horizontal band. | The two title bands of a `stack` region are composed from the rail's own pixels with the control's own `reflow(stack, 1)` / `reflow(stack, 2)`, never sent to the sampler, and journalled `source: rail-reflow`, `quadSource: rail`, with **no** visibility fraction (the sampler never cut them, so the engine is told the field is absent). | region 0 (`stack`): `strips {planned: 6, sampled: 4, valid: 4, decoded: 6}`, `title:0 'FIELD OF THE DEAD' 0.962` and `title:1 'FIELD OF THE DEAD' 0.983` composed from the rail; the engine returned `choice` with 7 candidates. |
-| 3 | The scene handed the sampler a field the ABI does not take. The host's own account of a band (the control's role) travelled inside the sample request; `SampleReqJson` is `deny_unknown_fields`, so the whole call was `invalid_input` and **every** region of the frame was refused. | The sample request carries the ABI's seven fields and nothing else. The test fakes now reject any other field, which is what a lenient fake hid. | `single-r4.json` (before): three regions, `outcome: error`, `reason: rust sample failed: invalid_input:sample input: unknown field 'controlRole' ...`, `decode: 0`, `resolve: 0`. `single-r4-merged.json` (after): `decode: 18`, `resolve: 3`, `keys {issued: 3, applied: 3}`. |
+| 3 | The scene handed the sampler a field the ABI does not take. The host's own account of a band (the control's role) travelled inside the sample request; `SampleReqJson` is `deny_unknown_fields`, so the whole call was `invalid_input` and **every** region of the frame was refused. | The sample request carries the ABI's seven fields and nothing else. The test fakes now reject any other field, which is what a lenient fake hid. | `r4-single-r4.json` (before): three regions, `outcome: error`, `reason: rust sample failed: invalid_input:sample input: unknown field 'controlRole' ...`, `decode: 0`, `resolve: 0`. `r4-single-r4-merged.json` (after): `decode: 18`, `resolve: 3`, `keys {issued: 3, applied: 3}`. |
 | 4 | The picker was labelled with the engine's normalized title. A `choice` row showed the string the proof was checked against as though it were a card's name. | The label is the title the camera read, and only when every title band read the same text, `normName(read)` equals the engine's title, and the catalog holds that title with 2+ printings. Otherwise the row carries `title_read` and `title_label: null` and says nothing it did not read. `scanlab/printing.mjs` names a row from the candidate's name or `title_read`, never from `r.title`. | `fastScan`/`PrintingSheet` fall back to `fastscan.nameUnavailable`; `printing.test.mjs` "a picker row is named by the camera read, never by a normalized title"; the served tray on `dec15` shows `FIELD OF THE DEAD / 7 printings`, the camera's spelling, for the engine's `title: field of the dead`. |
-| 5 | Nothing covered a still capture. The opt-in matrix drives the Auto loop; the operator's Single/shutter press — one pass, no loop — was untested end to end. | `tests/system/single.browser.cjs`: the dock switched to Single, one shutter press, then the same fixture in Auto. Both cells demand the engine trace, check the capture mode, the accounting of every band and the shutter's own state. | `single-r4-merged.json`: `single` pass `capture: single, examined: 3`, shutter `Scan` afterwards and the same `frameId` 8 s later; `auto` pass `capture: auto`, two of three regions resting, shutter `Start auto scanning` after the stop press. 3/3 subtests pass. |
+| 5 | Nothing covered a still capture. The opt-in matrix drives the Auto loop; the operator's Single/shutter press — one pass, no loop — was untested end to end. | `tests/system/single.browser.cjs`: the dock switched to Single, one shutter press, then the same fixture in Auto. Both cells demand the engine trace, check the capture mode, the accounting of every band and the shutter's own state. | `r4-single-r4-merged.json`: `single` pass `capture: single, examined: 3`, shutter `Scan` afterwards and the same `frameId` 8 s later; `auto` pass `capture: auto`, two of three regions resting, shutter `Start auto scanning` after the stop press. 3/3 subtests pass. |
 
 ## Per-region raw read differential (frame `dec15`, Single pass, merged WASM)
 
-`evidence/single-r4-merged.json`. Engine role = `reads[].kind`; control role =
+`docs/evidence/r4-single-r4-merged.json`. Engine role = `reads[].kind`; control role =
 `reads[].role` (the control's own band order, `null` where `regionRead.mjs`
 samples no such band); `source` says whose pixels were cut.
 
@@ -52,7 +54,7 @@ samples no such band); `source` says whose pixels were cut.
 
 ## A stale WASM, found by this differential
 
-The first run of the new suite (`evidence/single-r4.json`) proved the geometry
+The first run of the new suite (`docs/evidence/r4-single-r4.json`) proved the geometry
 fixes were live — three layouts fitted (`stack`, `paper`, `inset`) and two
 distinct quads for the inset — but every region came back
 `invalid_input ... unknown field 'controlRole'`. After that fix, the same run
