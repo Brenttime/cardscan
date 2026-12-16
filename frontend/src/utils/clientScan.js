@@ -18,6 +18,7 @@ import { CORN_SIZE } from '../../../shared/clientScan/pipeline.mjs';
 import { isNative, getServerUrl } from '../apiBase';
 import { drawCamera } from '../scanlab/camera.mjs';
 import { startLoad } from './scanLoad.js';
+import { readSwitches } from '../engine/host/switches.mjs';
 
 const LOAD_TIMEOUT_MS = 120000;   // first download of ~40 MB on a slow phone
 const READ_TIMEOUT_MS = 8000;     // a normal read is well under 2 s
@@ -103,6 +104,17 @@ export function scanFlags() {
   if (import.meta.env?.SCAN_LAB) flags.diagnosticFooters = on('scanlab.diagnosticFooters');
   return flags;
 }
+// Engine feature switches (C lane, plan C1). Opt-in via localStorage and
+// DEFAULTED TO THE VALIDATED JS BASELINE (js/js/cpu), so the default path is
+// byte-for-byte the existing pipeline. Sent to the worker with the load message
+// and echoed back in its `info.flags`, which is how a test confirms the flags
+// reached the executing bundle. The worker takes no action on them until the
+// Rust engines are linked at integration.
+export function engineFlags() {
+  const storage = typeof localStorage !== 'undefined' ? localStorage : null;
+  const { vision, identity, provider } = readSwitches(storage);
+  return { vision, identity, provider };
+}
 function assetBase() {
   return isNative ? getServerUrl() : '';
 }
@@ -112,7 +124,7 @@ function assetBase() {
 // retried after LOAD_RETRY_MS instead of being remembered until reload.
 function loadOnce(threads) {
   // A load timeout retires the worker but leaves `ready` to the load itself.
-  return call({ type: 'load', base: assetBase(), threads, flags: { ...scanFlags(), labWarm: globalThis.__scanLabWarm === true } }, [], LOAD_TIMEOUT_MS, retireWorker);
+  return call({ type: 'load', base: assetBase(), threads, flags: { ...scanFlags(), ...engineFlags(), labWarm: globalThis.__scanLabWarm === true } }, [], LOAD_TIMEOUT_MS, retireWorker);
 }
 
 export function loadClientScan() {
