@@ -32,7 +32,7 @@ use cardscan_vision::regions::{RegionDetector, ScanMode};
 use cardscan_vision::sample::{
     sample_strips, RegionKey, SampleRequest, Strip, StripTreatment,
 };
-use cardscan_vision::tracks::{Association, RegionTracker, TrackId};
+use cardscan_vision::tracks::{Association, RegionTracker};
 use cardscan_vision::{CapturedMs, Epoch, FrameId};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -219,7 +219,7 @@ impl Engine {
         let mode = match mode {
             "auto" => (Mode::Auto, ScanMode::Auto),
             "single" => (Mode::Single, ScanMode::Single),
-            _ => return Err(EngineError::new(OutcomeCode::InvalidInput).with_key("mode")),
+            _ => return Err(EngineError::with_key(OutcomeCode::InvalidInput, "mode")),
         };
         let boundary = crate::frame::FrameMeta {
             width,
@@ -237,21 +237,20 @@ impl Engine {
             width,
             height,
             stride_bytes: usize::try_from(stride)
-                .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("stride"))?,
+                .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "stride"))?,
             format: PixelFormat::Rgba8,
         };
-        let frame = FrameView::try_new(vision_meta.clone(), pixels)
-            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("frame"))?;
+        let frame = FrameView::try_new(vision_meta, pixels)
+            .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "frame"))?;
         let regions = self
             .detector
             .detect(&frame)
-            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("frame-too-small"))?;
+            .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "frame-too-small"))?;
         let mut regions = regions.regions;
         let associations = self.tracker.assign(&frame, &regions);
         for (region, association) in regions.iter_mut().zip(associations) {
             region.track_id = match association {
-                Association::Matched(id) => id.0,
-                Association::New(id) => id.0,
+                Association::Matched(id) | Association::New(id) => id.0,
                 // The v1 tracker never reports Ambiguous; if a future one
                 // does, an untracked region must not inherit a prior place.
                 Association::Ambiguous => 0,
@@ -295,8 +294,7 @@ impl Engine {
             let identifier = key.region_string();
             let requests: Vec<Value> = layout::strips_for(layout, &identifier)
                 .iter()
-                .enumerate()
-                .map(|(index, strip)| {
+                .map(|strip| {
                     json!({
                         "stripId": strip.id,
                         "kind": strip_kind_name(strip.kind),
@@ -329,10 +327,10 @@ impl Engine {
     pub fn sample(&mut self, requests: &[SampleReqJson]) -> Result<Value, EngineError> {
         let meta = self
             .stored_meta
-            .ok_or_else(|| EngineError::new(OutcomeCode::InvalidInput).with_key("no-frame"))?;
+            .ok_or_else(|| EngineError::with_key(OutcomeCode::InvalidInput, "no-frame"))?;
         let pixels = &self.pixels;
         let frame = FrameView::try_new(meta, pixels)
-            .map_err(|_| EngineError::new(OutcomeCode::Internal).with_key("stored-frame"))?;
+            .map_err(|_| EngineError::with_key(OutcomeCode::Internal, "stored-frame"))?;
         let reqs: Vec<SampleRequest> = requests
             .iter()
             .map(|request| {
@@ -414,7 +412,7 @@ impl Engine {
         let charset = self
             .charset
             .as_ref()
-            .ok_or_else(|| EngineError::new(OutcomeCode::Unsupported).with_key("charset"))?;
+            .ok_or_else(|| EngineError::with_key(OutcomeCode::Unsupported, "charset"))?;
         let line: DecodedLine = decode::ctc_decode(logits, steps, classes, charset, batch_index)
             .map_err(|err| {
                 EngineError::with_key(OutcomeCode::InvalidInput, format!("decode: {err}"))
@@ -437,7 +435,7 @@ impl Engine {
         let catalog = self
             .catalog
             .as_ref()
-            .ok_or_else(|| EngineError::new(OutcomeCode::Unsupported).with_key("catalog"))?;
+            .ok_or_else(|| EngineError::with_key(OutcomeCode::Unsupported, "catalog"))?;
         let layout = Layout::from_name(layout)
             .map_err(|err| EngineError::with_key(OutcomeCode::InvalidInput, format!("layout {layout}: {err}")))?;
         let region = key.region_string();
@@ -499,13 +497,12 @@ fn decision_json(catalog: &Catalog, key: &KeyJson, decision: &Decision) -> Value
             out["candidates"] = json!(candidates.iter().map(|index| {
                 catalog
                     .printing(*index)
-                    .map(|printing| json!({
+                    .map_or(Value::Null, |printing| json!({
                         "index": index,
                         "scryfallId": printing.scryfall_id,
                         "set": printing.set,
                         "number": printing.number,
                     }))
-                    .unwrap_or(Value::Null)
             }).collect::<Vec<_>>());
         }
         Decision::Retry { reason } | Decision::Miss { reason } => {
@@ -523,9 +520,9 @@ mod tests {
         // Dark desk with one bright card-shaped block; large enough for the
         // detector's 8-pixel floor whatever its internal threshold.
         let mut pixels = vec![24u8; (width * height * 4) as usize];
-        for y in 20..height as i32 - 20 {
-            for x in 20..width as i32 - 20 {
-                let at = (y as u32 * width + x as u32) * 4;
+        for y in 20..height.cast_signed() - 20 {
+            for x in 20..width.cast_signed() - 20 {
+                let at = (y.cast_unsigned() * width + x.cast_unsigned()) * 4;
                 pixels[at as usize] = 235;
                 pixels[at as usize + 1] = 235;
                 pixels[at as usize + 2] = 230;
@@ -547,7 +544,7 @@ mod tests {
         let value = engine.load(DUMP, dictionary()).expect("load");
         assert_eq!(value["printings"], 2);
         assert_eq!(value["names"], 2);
-        assert_eq!(value["charset"], 6); // blank + a,b,c + space
+        assert_eq!(value["charset"], 5); // blank + a,b,c + space
         assert_eq!(value["format"], cardscan_identity::CATALOG_FORMAT);
     }
 
@@ -568,9 +565,11 @@ mod tests {
             .expect("locate");
         let regions = codec::decode_regions(&bytes).expect("codec");
         // Either zero or some regions; every encoded region carries a track
-        // id assigned within this call (0 only if the tracker said Ambiguous).
+        // id assigned within this call. The v1 tracker's serial is 1-based,
+        // so an assigned id is always > 0 (0 would mean Ambiguous, which the
+        // v1 greedy matcher never reports).
         for region in &regions {
-            assert!(region.track_id > 0 || region.track_id == 0);
+            assert!(region.track_id > 0);
         }
         // A second identical locate re-traces from the memoized detector and
         // must keep the same track ids for the same place.

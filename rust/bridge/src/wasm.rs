@@ -99,7 +99,7 @@ pub fn vision_locate(
     let (epoch, frame_id, captured_ms) = match ids {
         (Some(epoch), Some(frame_id), Some(captured_ms)) => (epoch, frame_id, captured_ms),
         _ => {
-            let err = EngineError::new(OutcomeCode::InvalidInput).with_key("frame-ids");
+            let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
             return envelope_json(&Err::<Vec<u8>, _>(err));
         }
     };
@@ -107,7 +107,7 @@ pub fn vision_locate(
         let mut engine = match engine.try_borrow_mut() {
             Ok(engine) => engine,
             Err(_) => {
-                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
             }
         };
         engine.locate(
@@ -123,7 +123,7 @@ pub fn vision_locate(
     });
     match outcome {
         Ok(bytes) => js_sys::Uint8Array::from(&bytes[..]).into(),
-        Err(err) => envelope_json(&Err(err)),
+        Err(err) => envelope_json::<Vec<u8>>(&Err(err)),
     }
 }
 
@@ -135,7 +135,10 @@ pub fn vision_locate(
 pub fn vision_sample(requests_json: &str) -> String {
     let outcome = parse_requests(requests_json).and_then(|requests| {
         ENGINE.with(|engine| {
-            let mut engine = borrow_engine(&engine)?;
+            let mut engine = match engine.try_borrow_mut() {
+                Ok(engine) => engine,
+                Err(_) => return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant")),
+            };
             engine.sample(&requests)
         })
     });
@@ -162,7 +165,7 @@ pub fn release_strips() -> String {
         let mut engine = match engine.try_borrow_mut() {
             Ok(engine) => engine,
             Err(_) => {
-                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
             }
         };
         engine.release_strips();
@@ -180,7 +183,7 @@ pub fn identity_load(dump: &str, dictionary: &str) -> String {
         let mut engine = match engine.try_borrow_mut() {
             Ok(engine) => engine,
             Err(_) => {
-                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
             }
         };
         engine.load(dump, dictionary)
@@ -197,7 +200,7 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
     let (epoch, frame_id) = match (exact_u64(epoch), exact_u64(frame_id)) {
         (Some(epoch), Some(frame_id)) => (epoch, frame_id),
         _ => {
-            let err = EngineError::new(OutcomeCode::InvalidInput).with_key("frame-ids");
+            let err = EngineError::with_key(OutcomeCode::InvalidInput, "frame-ids");
             return boundary_json(&Err::<serde_json::Value, _>(err));
         }
     };
@@ -221,11 +224,11 @@ pub fn identity_plan(regions_json: &str, epoch: f64, frame_id: f64) -> String {
 pub fn identity_decode(logits: &[f32], steps: u32, classes: u32, batch_index: u32) -> String {
     let outcome = (|| -> Result<serde_json::Value, EngineError> {
         let steps = usize::try_from(steps)
-            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("steps"))?;
+            .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "steps"))?;
         let classes = usize::try_from(classes)
-            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("classes"))?;
+            .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "classes"))?;
         let batch_index = usize::try_from(batch_index)
-            .map_err(|_| EngineError::new(OutcomeCode::InvalidInput).with_key("batchIndex"))?;
+            .map_err(|_| EngineError::with_key(OutcomeCode::InvalidInput, "batchIndex"))?;
         ENGINE.with(|engine| {
             let engine = borrow_engine(&engine)?;
             engine.decode(logits, steps, classes, batch_index)
@@ -263,7 +266,7 @@ pub fn engine_reset() -> String {
         let mut engine = match engine.try_borrow_mut() {
             Ok(engine) => engine,
             Err(_) => {
-                return Err(EngineError::new(OutcomeCode::Internal).with_key("reentrant"));
+                return Err(EngineError::with_key(OutcomeCode::Internal, "reentrant"));
             }
         };
         engine.reset();
@@ -277,7 +280,7 @@ pub fn engine_reset() -> String {
 fn borrow_engine(engine: &RefCell<Engine>) -> Result<std::cell::Ref<'_, Engine>, EngineError> {
     engine
         .try_borrow()
-        .map_err(|_| EngineError::new(OutcomeCode::Internal).with_key("reentrant"))
+        .map_err(|_| EngineError::with_key(OutcomeCode::Internal, "reentrant"))
 }
 
 /// Parse a JSON array of sample requests, naming the failure in the key.

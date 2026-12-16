@@ -94,11 +94,17 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cardscan-bridge"
 version = "0.1.0"
 dependencies = [
+ "cardscan-identity",
+ "cardscan-vision",
  "js-sys",
  "serde",
  "serde_json",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "cardscan-identity"
+version = "0.1.0"
 
 [[package]]
 name = "cardscan-lab"
@@ -110,6 +116,10 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "cardscan-vision"
+version = "0.1.0"
 
 [[package]]
 name = "cc"
