@@ -37,6 +37,15 @@
 //! title. A manual selection, a catalog row, a `confidence` of 1.0 or a
 //! title-only guess cannot produce one. See the [`proof`] module docs.
 #![warn(clippy::pedantic)]
+// Geometry in this crate is pixel and tensor shape: small, non-negative and
+// bounded by a few thousand. The float-cast lints therefore fire on code that
+// cannot lose anything, and the values they complain about are never in the
+// proof path - a cast cannot choose a printing. Allowed once, here, with the
+// reason stated, instead of buried in every geometry helper.
+#![allow(clippy::cast_precision_loss)]
+#![allow(clippy::cast_sign_loss)]
+#![allow(clippy::cast_possible_truncation)]
+#![allow(clippy::cast_possible_wrap)]
 
 pub mod batch;
 pub mod conflict;

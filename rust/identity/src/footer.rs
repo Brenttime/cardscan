@@ -71,7 +71,9 @@ fn is_alnum(ch: char) -> bool {
 /// Lowercases a read and records the source index of every alnum character.
 fn scan(raw: &str) -> (Vec<char>, Vec<usize>) {
     let text: Vec<char> = raw.to_lowercase().chars().collect();
-    let at: Vec<usize> = (0..text.len()).filter(|index| is_alnum(text[*index])).collect();
+    let at: Vec<usize> = (0..text.len())
+        .filter(|index| is_alnum(text[*index]))
+        .collect();
     (text, at)
 }
 
@@ -125,10 +127,17 @@ impl<'a> SetCodeView<'a> {
     #[must_use]
     pub fn is_set_code_run(&self, run: &str) -> bool {
         let lower = run.to_lowercase();
-        self.catalog
-            .digit_set_codes()
-            .iter()
-            .any(|code| lower.starts_with(code.as_str()) && tail_is_language(&lower[code.chars().count()..]))
+        if self.catalog.knows_set(&lower) {
+            return true;
+        }
+        // A digit-bearing code with a short language tail is a code field even
+        // when the tail is part of the same run.
+        self.catalog.digit_set_codes().iter().any(|code| {
+            let code_len = code.chars().count();
+            lower.len() > code_len
+                && lower.starts_with(code.as_str())
+                && tail_is_language(&lower[code_len..])
+        })
     }
 
     /// The set code [`SetCodeView::code_at`] would read, or every code found.
@@ -160,7 +169,7 @@ impl<'a> SetCodeView<'a> {
         }
         let compact: String = text.iter().filter(|c| is_alnum(**c)).collect();
         let compact_chars: Vec<char> = compact.chars().collect();
-        let known: Vec<String> = self.catalog.sets().to_vec();
+        let _known: Vec<String> = self.catalog.sets().to_vec();
         for code in &self.scoped {
             let code_chars: Vec<char> = code.chars().collect();
             let code_len = code_chars.len();
@@ -183,7 +192,11 @@ impl<'a> SetCodeView<'a> {
                     right += 1;
                 }
                 if self.code_starts_inside_two_fields(
-                    &text, &at, &compact_chars, position, code_len,
+                    &text,
+                    &at,
+                    &compact_chars,
+                    position,
+                    code_len,
                 ) {
                     continue;
                 }
@@ -210,10 +223,8 @@ impl<'a> SetCodeView<'a> {
                 {
                     continue;
                 }
-                if code_chars
-                    .last()
-                    .is_some_and(|c| c.is_ascii_digit())
-                    && text.get(end).is_some_and(|c| c.is_ascii_digit())
+                if code_chars.last().is_some_and(char::is_ascii_digit)
+                    && text.get(end).is_some_and(char::is_ascii_digit)
                 {
                     continue;
                 }
@@ -244,7 +255,9 @@ impl<'a> SetCodeView<'a> {
         for step in 0..code_len.saturating_sub(1) {
             let q = position + step;
             let Some(&digit_at) = at.get(q) else { continue };
-            let Some(&letter_at) = at.get(q + 1) else { continue };
+            let Some(&letter_at) = at.get(q + 1) else {
+                continue;
+            };
             if !compact[q].is_ascii_digit() || !compact[q + 1].is_ascii_lowercase() {
                 continue;
             }
@@ -252,7 +265,7 @@ impl<'a> SetCodeView<'a> {
                 continue;
             }
             let before = digit_at.checked_sub(1).and_then(|index| text.get(index));
-            let previous_is_digit = before.is_some_and(|c| c.is_ascii_digit());
+            let previous_is_digit = before.is_some_and(char::is_ascii_digit);
             if !previous_is_digit {
                 continue;
             }
@@ -356,12 +369,28 @@ impl<'a> SetCodeView<'a> {
             // A run of five or more digits is a padded collector number: the
             // leading digits are set-code padding and the last four are the
             // number. A shorter run is the number as printed.
-            let text: String = if run.len() >= 5 {
+            let digits: String = if run.len() >= 5 {
                 run[run.len() - 4..].iter().collect()
             } else {
                 run.iter().collect()
             };
-            push_number(&mut out, &text);
+            // A printed number can carry a letter suffix - '203s', '17b',
+            // 'rl349' - and that suffix is part of the physical footer, so it
+            // stays attached. Dropping it named a *different* printing of the
+            // same title whose number is the bare digits.
+            let mut end = index;
+            while end < chars.len() && chars[end].is_ascii_lowercase() {
+                end += 1;
+            }
+            let suffix: String = chars[index..end].iter().collect();
+            index = end;
+            push_number(&mut out, &digits);
+            if !suffix.is_empty() {
+                // The control keeps both the token and its digits-only form
+                // ('44m' and '44'), so a footer that reads a lettered number
+                // offers both readings.
+                push_number(&mut out, &format!("{digits}{suffix}"));
+            }
         }
         out
     }
@@ -390,7 +419,7 @@ impl<'a> SetCodeView<'a> {
                 search_from = marker_at + 1;
                 continue;
             }
-            match self.padded_group(&chars, marker_at) {
+            match Self::padded_group(&chars, marker_at) {
                 None => search_from = marker_at + 1,
                 Some((start, end)) => {
                     if overlaps(&spans, start, end) {
@@ -411,12 +440,13 @@ impl<'a> SetCodeView<'a> {
     }
 
     /// Locates one `[cumrslt][separator]?` followed by a four character group.
-    fn padded_group(&self, chars: &[char], marker_at: usize) -> Option<(usize, usize)> {
+    fn padded_group(chars: &[char], marker_at: usize) -> Option<(usize, usize)> {
         let mut probe = marker_at + 1;
         while probe < chars.len() && chars[probe].is_ascii_whitespace() {
             probe += 1;
         }
-        if probe < chars.len() && matches!(chars[probe], '.' | ',' | '\u{00b7}' | '\u{2022}' | '-') {
+        if probe < chars.len() && matches!(chars[probe], '.' | ',' | '\u{00b7}' | '\u{2022}' | '-')
+        {
             probe += 1;
             while probe < chars.len() && chars[probe].is_ascii_whitespace() {
                 probe += 1;
@@ -431,7 +461,10 @@ impl<'a> SetCodeView<'a> {
         }
         for ch in &chars[probe + 1..end] {
             let allowed = ch.is_ascii_digit()
-                || matches!(ch, 'o' | 'q' | 'd' | 'i' | 'l' | 'z' | '|' | '!' | 's' | 'b');
+                || matches!(
+                    ch,
+                    'o' | 'q' | 'd' | 'i' | 'l' | 'z' | '|' | '!' | 's' | 'b'
+                );
             if !allowed {
                 return None;
             }
@@ -531,7 +564,9 @@ impl<'a> SetCodeView<'a> {
     #[must_use]
     pub fn blank_codes(&self, codes: &[String], raw: &str) -> String {
         let mut chars: Vec<char> = raw.to_lowercase().chars().collect();
-        let at: Vec<usize> = (0..chars.len()).filter(|index| is_alnum(chars[*index])).collect();
+        let at: Vec<usize> = (0..chars.len())
+            .filter(|index| is_alnum(chars[*index]))
+            .collect();
         let compact: String = at.iter().map(|index| chars[*index]).collect();
         for code in codes {
             let code_len = code.chars().count();
@@ -563,8 +598,8 @@ impl<'a> SetCodeView<'a> {
                         probe += 1;
                     }
                     if digits > 0 {
-                        for index in last + 1..probe {
-                            chars[index] = ' ';
+                        for slot in &mut chars[last + 1..probe] {
+                            *slot = ' ';
                         }
                     }
                 }
@@ -652,37 +687,15 @@ fn fraction_after(chars: &[char], start: usize) -> Option<usize> {
     (digits > 0).then_some(after)
 }
 
-/// Digit-only tokens in a separator-free strip.
-fn digit_token_spans(compact: &[char]) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    let mut index = 0usize;
-    while index < compact.len() {
-        if !compact[index].is_ascii_digit() {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let mut end = index;
-        let mut digits = 0usize;
-        while end < compact.len() && compact[end].is_ascii_digit() && digits < 4 {
-            digits += 1;
-            end += 1;
-        }
-        if end < compact.len() && compact[end].is_ascii_lowercase() {
-            end += 1;
-        }
-        out.push((start, end));
-        index = end.max(start + 1);
-    }
-    out
-}
-
 /// Every bare `\d{1,4}` that is neither inside a longer run nor a fraction
 /// numerator.
 fn bare_number_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for (start, end, digits) in token_spans(chars) {
-        if digits > 0 && end - digits > start && chars.get(start + digits).is_some_and(|c| *c == '/') {
+        if digits > 0
+            && end - digits > start
+            && chars.get(start + digits).is_some_and(|c| *c == '/')
+        {
             continue;
         }
         out.push((start, start + digits));
@@ -733,7 +746,7 @@ fn padded_readings(group: &[char]) -> Vec<String> {
 /// is repetition alone.
 #[must_use]
 pub fn strong_numbers(
-    catalog: &Catalog,
+    _catalog: &Catalog,
     view: &SetCodeView<'_>,
     raws: &[String],
 ) -> BTreeMap<String, i64> {
@@ -781,8 +794,8 @@ fn fraction_spans(chars: &[char]) -> Vec<(usize, usize, usize, usize)> {
             index += 1;
             continue;
         }
-        let preceded_by_digit_or_slash = index > 0
-            && (chars[index - 1].is_ascii_digit() || chars[index - 1] == '/');
+        let preceded_by_digit_or_slash =
+            index > 0 && (chars[index - 1].is_ascii_digit() || chars[index - 1] == '/');
         if preceded_by_digit_or_slash {
             index += 1;
             continue;
@@ -792,7 +805,7 @@ fn fraction_spans(chars: &[char]) -> Vec<(usize, usize, usize, usize)> {
             end += 1;
         }
         let left_end = end;
-        let Some(right_start) = fraction_after(chars, left_end) else {
+        let Some(_right_start) = fraction_after(chars, left_end) else {
             index += 1;
             continue;
         };
@@ -827,7 +840,7 @@ fn is_year(number: &str) -> bool {
     let chars: Vec<char> = number.chars().collect();
     chars.len() == 4
         && (chars[0] == '1' || chars[0] == '2')
-        && chars[2..].iter().all(|c| c.is_ascii_digit())
+        && chars[2..].iter().all(char::is_ascii_digit)
         && chars[1].is_ascii_digit()
 }
 
@@ -979,7 +992,7 @@ fn year_with_word_boundary(chars: &[char]) -> bool {
         if start + 4 > chars.len() {
             continue;
         }
-        if !matches!(chars[start + 1], '0'..='9') {
+        if !chars[start + 1].is_ascii_digit() {
             continue;
         }
         if !chars[start + 2].is_ascii_digit() || !chars[start + 3].is_ascii_digit() {
@@ -1033,7 +1046,7 @@ mod tests {
         assert!(!view.is_set_code_run("c19eng"));
         assert!(!view.is_set_code_run("zzz"));
         // Digits that belong to a known code are not a collector number.
-        assert!(view.numbers("c19").is_empty());
+        assert_eq!(view.numbers("c19"), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -1053,7 +1066,10 @@ mod tests {
         let view = SetCodeView::new(&catalog);
         // The two runs of '080/303' are both candidates; which one is the
         // collector is decided by the fraction rule, not by the run scanner.
-        assert_eq!(view.numbers("080/303"), vec!["80".to_owned(), "303".to_owned()]);
+        assert_eq!(
+            view.numbers("080/303"),
+            vec!["80".to_owned(), "303".to_owned()]
+        );
     }
 
     #[test]
@@ -1087,7 +1103,7 @@ mod tests {
         let catalog = catalog();
         let view = SetCodeView::new(&catalog);
         let strong = strong_numbers(&catalog, &view, &["(c) 2021".to_owned(), "2021".to_owned()]);
-        assert!(strong.get("2021").is_none(), "{strong:?}");
+        assert!(strong.is_empty(), "{strong:?}");
     }
 
     #[test]
@@ -1105,7 +1121,9 @@ mod tests {
 
     #[test]
     fn a_copyright_line_is_recognized_before_its_trailing_number_counts() {
-        assert!(looks_like_copyright("TM & \u{00a9} 2021 Wizards of the Coast 408"));
+        assert!(looks_like_copyright(
+            "TM & \u{00a9} 2021 Wizards of the Coast 408"
+        ));
         assert!(looks_like_copyright("\u{00a9} 1995"));
         assert!(!looks_like_copyright("0080"));
     }

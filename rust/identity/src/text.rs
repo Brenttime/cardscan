@@ -17,7 +17,6 @@
 //! unsupported list to be empty before it accepts any evidence, so a
 //! divergence abstains instead of guessing.
 
-
 use crate::index::Catalog;
 
 /// Longest fuzzy score the control accepts as a name match.
@@ -86,10 +85,7 @@ pub fn normalize_name(input: &str) -> NormalizedName {
         }
         pending_space = true;
     }
-    NormalizedName {
-        text,
-        unsupported,
-    }
+    NormalizedName { text, unsupported }
 }
 
 /// Normalizes a read to its control-equivalent text, or `None` when the read
@@ -157,7 +153,7 @@ fn lcs(a: &str, b: &str) -> usize {
     }
     let mut previous = vec![0u16; text.len() + 1];
     let mut current = vec![0u16; text.len() + 1];
-    for (row, ch) in pattern.iter().enumerate() {
+    for ch in &pattern {
         current[0] = 0;
         for (column, other) in text.iter().enumerate() {
             current[column + 1] = if ch == other {
@@ -215,7 +211,6 @@ pub fn extract_top2(query: &str, choices: &[String], cutoff: f64) -> Vec<(usize,
     }
     out
 }
-
 
 /// Folds the two glyph pairs the recognizer confuses: `l`->`i` and `e`->`c`.
 #[must_use]
@@ -302,7 +297,6 @@ pub fn find_card_by_ocr(catalog: &Catalog, text: &str) -> NameMatch {
         }
     }
 
-
     let mut best_index = usize::MAX;
     let mut best_score = 0.0f64;
     let mut best_margin = 0.0f64;
@@ -320,7 +314,9 @@ pub fn find_card_by_ocr(catalog: &Catalog, text: &str) -> NameMatch {
             best_score = score;
             best_index = found[0].0;
             best_margin = score - runner;
-            best_query = candidate.clone();
+            // The winning query is kept by value; the list itself stays
+            // borrowed for the rest of the pass.
+            best_query = (**candidate).to_string();
             best_tied = found.len() > 1 && found[1].1 >= found[0].1;
         }
     }
@@ -328,7 +324,8 @@ pub fn find_card_by_ocr(catalog: &Catalog, text: &str) -> NameMatch {
         || (query.chars().count() >= LONG_READ_MIN_CHARS
             && best_score >= LONG_READ_MATCH_MIN
             && best_margin >= LONG_READ_MARGIN);
-    let rival = best_index != usize::MAX && best_tied && has_tied_rival(catalog, &best_query, best_index);
+    let rival =
+        best_index != usize::MAX && best_tied && has_tied_rival(catalog, &best_query, best_index);
     if best_index != usize::MAX && accepted && !rival {
         let via = if best_score >= NAME_MATCH_MIN {
             MatchVia::Fuzzy
@@ -392,13 +389,6 @@ pub fn has_tied_rival(catalog: &Catalog, query: &str, best: usize) -> bool {
     false
 }
 
-/// One folded key and the titles that share it.
-#[derive(Debug, Clone)]
-struct FoldedKey {
-    title: String,
-    names: Vec<String>,
-}
-
 /// Folds every catalog name and reports whether the folded read names one title.
 ///
 /// The retry only runs when no ordinary rule accepted the read, so it can turn
@@ -411,9 +401,7 @@ pub fn confusion_match(catalog: &Catalog, query: &str) -> Option<(String, f64)> 
         return None;
     }
     let key = fold_confusions(query);
-    let Some(hit) = catalog.folded_key(&key) else {
-        return None;
-    };
+    let hit = catalog.folded_key(&key)?;
     for name in catalog.names() {
         let folded = fold_confusions(name);
         if folded.chars().count() > key.chars().count()
@@ -519,7 +507,10 @@ mod tests {
         // forms onto one key is what lets a misread still name a title.
         // A title's 'l' and a misread 'i' in the same place fold to one key,
         // which is what lets a bad read still name a title on the retry path.
-        assert_eq!(fold_confusions("ley reception"), fold_confusions("iey reception"));
+        assert_eq!(
+            fold_confusions("ley reception"),
+            fold_confusions("iey reception")
+        );
         assert_eq!(fold_confusions("ley reception"), "icy rcccption");
         assert_eq!(fold_confusions("calm"), "caim");
     }

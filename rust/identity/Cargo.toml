@@ -24,6 +24,10 @@ publish = false
 default = ["index-io"]
 index-io = []
 
+[[test]]
+name = "oracle"
+path = "../../tests/identity/oracle.rs"
+
 [lib]
 name = "cardscan_identity"
 path = "src/lib.rs"

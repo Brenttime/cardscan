@@ -159,7 +159,16 @@ mod tests {
     #[test]
     fn charset_puts_blank_first_and_space_last() {
         let set = charset();
-        assert_eq!(set, vec!["".to_owned(), "a".into(), "b".into(), "c".into(), " ".into()]);
+        assert_eq!(
+            set,
+            vec![
+                String::new(),
+                "a".into(),
+                "b".into(),
+                "c".into(),
+                " ".into()
+            ]
+        );
     }
 
     #[test]
@@ -175,11 +184,11 @@ mod tests {
         // "a a" collapses to one 'a', then a blank, then 'a', then 'b'.
         let set = charset();
         let data = logits(&[
-            [0.0, 0.9, 0.05, 0.02, 0.03], // a
-            [0.0, 0.8, 0.1, 0.05, 0.05],  // a (suppressed)
+            [0.0, 0.9, 0.05, 0.02, 0.03],  // a
+            [0.0, 0.8, 0.1, 0.05, 0.05],   // a (suppressed)
             [0.9, 0.05, 0.02, 0.02, 0.01], // blank (separator)
-            [0.1, 0.7, 0.1, 0.05, 0.05],  // a
-            [0.2, 0.1, 0.6, 0.05, 0.05],  // b
+            [0.1, 0.7, 0.1, 0.05, 0.05],   // a
+            [0.2, 0.1, 0.6, 0.05, 0.05],   // b
         ]);
         let read = ctc_decode(&data, 5, 5, &set, 0).expect("decode");
         assert_eq!(read.text, "aab");

@@ -27,7 +27,11 @@ use crate::index::{Catalog, PhysicalKey};
 /// Returns the whole group, or `None` when the title has no printings.
 #[must_use]
 pub fn collision_group(catalog: &Catalog, title: &str, printing: usize) -> Vec<usize> {
-    let pool: Vec<usize> = catalog.by_title(title).iter().map(|index| *index as usize).collect();
+    let pool: Vec<usize> = catalog
+        .by_title(title)
+        .iter()
+        .map(|index| *index as usize)
+        .collect();
     if pool.is_empty() {
         return Vec::new();
     }
@@ -77,7 +81,11 @@ pub fn resolve_footer(
     codes: &[String],
     totals: &[(String, i64)],
 ) -> Option<usize> {
-    let pool: Vec<usize> = catalog.by_title(title).iter().map(|index| *index as usize).collect();
+    let pool: Vec<usize> = catalog
+        .by_title(title)
+        .iter()
+        .map(|index| *index as usize)
+        .collect();
     if pool.is_empty() {
         return None;
     }
@@ -156,7 +164,7 @@ pub enum ConflictKind {
 
 /// Every reason this evidence cannot name exactly one printing.
 #[must_use]
-pub fn conflicts(catalog: &Catalog, title: &str, hits: &[usize]) -> Vec<Conflict> {
+pub fn conflicts(catalog: &Catalog, _title: &str, hits: &[usize]) -> Vec<Conflict> {
     let mut out = Vec::new();
     let keys: BTreeSet<String> = hits
         .iter()
@@ -239,7 +247,10 @@ mod tests {
     fn exact_evidence_names_one_printing_when_only_one_carries_it() {
         let catalog = catalog();
         let totals = vec![("1".to_owned(), 0i64)];
-        assert_eq!(resolve_footer(&catalog, "forest", &["le".to_owned()], &totals), Some(2));
+        assert_eq!(
+            resolve_footer(&catalog, "forest", &["le".to_owned()], &totals),
+            Some(2)
+        );
     }
 
     #[test]
@@ -278,7 +289,9 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::SharedFooter);
         assert_eq!(
-            conflicts(&catalog, "forest", &[0, 2]).first().map(|c| c.kind),
+            conflicts(&catalog, "forest", &[0, 2])
+                .first()
+                .map(|c| c.kind),
             Some(ConflictKind::ContradictoryFooters)
         );
     }

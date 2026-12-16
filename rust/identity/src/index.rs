@@ -61,10 +61,20 @@ pub struct PhysicalKey {
 }
 
 impl PhysicalKey {
-    /// The collision-group key: `set:number`.
+    /// The collision-group key: the set and the number as it can be printed.
+    ///
+    /// A collector number can carry a mark the index stores but a card does
+    /// not print - `254★` beside `254` in one set. Two printings whose
+    /// footers read the same are one group however the index spelled them,
+    /// because footer OCR cannot tell them apart and this engine refuses to.
     #[must_use]
     pub fn group_key(&self) -> String {
-        format!("{}:{}", self.set, self.number)
+        let printable: String = self
+            .number
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        format!("{}:{}", self.set, printable)
     }
 }
 
@@ -115,7 +125,7 @@ fn split_sheet_number(lower: &str) -> Option<(&str, &str)> {
         .iter()
         .position(|b| !b.is_ascii_alphanumeric())
         .unwrap_or(bytes.len());
-    if head_end < 2 || head_end > 6 || bytes.get(head_end) != Some(&b'-') {
+    if !(2..=6).contains(&head_end) || bytes.get(head_end) != Some(&b'-') {
         return None;
     }
     let mut rest = &lower[head_end + 1..];
@@ -136,7 +146,7 @@ fn split_sheet_number(lower: &str) -> Option<(&str, &str)> {
     }
     let (digits, tail) = rest.split_at(digits_end);
     let digits = match tail.chars().next() {
-        Some(c) if c.is_ascii_lowercase() => &rest[..1 + digits_end],
+        Some(c) if c.is_ascii_lowercase() => &rest[..=digits_end],
         _ => digits,
     };
     if !tail.chars().all(|c| !c.is_ascii_alphanumeric()) {
@@ -292,7 +302,9 @@ impl Catalog {
     #[must_use]
     pub fn aliases_of(&self, canonical: &str) -> &[(String, u32)] {
         static EMPTY: &[(String, u32)] = &[];
-        self.unique_alias.get(canonical).map_or(EMPTY, Vec::as_slice)
+        self.unique_alias
+            .get(canonical)
+            .map_or(EMPTY, Vec::as_slice)
     }
 
     /// Highest plain collector number printed in `set`, for the `N/T` check.
@@ -323,6 +335,14 @@ impl Catalog {
     #[must_use]
     pub fn digit_set_codes(&self) -> &[String] {
         &self.digit_codes
+    }
+
+    /// Every title that has at least one printing, sorted.
+    #[must_use]
+    pub fn titles(&self) -> Vec<&str> {
+        let mut titles: Vec<&str> = self.by_title.keys().map(String::as_str).collect();
+        titles.sort_unstable();
+        titles
     }
 
     /// Digit-bearing codes scoped to one title, for proof-only filtering.
@@ -379,6 +399,10 @@ impl Catalog {
     /// version, a record with the wrong number of fields, an unprintable
     /// index, a title naming an out-of-range printing, or a catalog with no
     /// printings at all.
+    // One function because the dump is one record format: the reader cannot
+    // accept a line before it has seen the version, the name table or the set
+    // table, and splitting it would repeat that bookkeeping per pass.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(dump: &str) -> Result<Catalog> {
         let mut names: Vec<String> = Vec::new();
         let mut canonical_of_index: Vec<Option<String>> = Vec::new();
@@ -398,9 +422,9 @@ impl Catalog {
                 "catalog dump must start with a version record".to_owned(),
             ));
         }
-        let version: u32 = header[1]
-            .parse()
-            .map_err(|_| IdentityError::InvalidInput("catalog version is not a number".to_owned()))?;
+        let version: u32 = header[1].parse().map_err(|_| {
+            IdentityError::InvalidInput("catalog version is not a number".to_owned())
+        })?;
         if version != crate::CATALOG_FORMAT {
             return Err(IdentityError::InvalidInput(format!(
                 "catalog dump is format {version}, this build reads format {}",
@@ -413,7 +437,8 @@ impl Catalog {
                 continue;
             }
             let fields: Vec<&str> = line.split('\t').collect();
-            let at = || IdentityError::InvalidInput(format!("catalog record {number} is malformed"));
+            let at =
+                || IdentityError::InvalidInput(format!("catalog record {number} is malformed"));
             match fields[0] {
                 "name" => {
                     if fields.len() != 2 {
@@ -425,9 +450,9 @@ impl Catalog {
                     if fields.len() != 3 {
                         return Err(at());
                     }
-                    let index: usize = fields[1]
-                        .parse()
-                        .map_err(|_| IdentityError::InvalidInput("canon index is not a number".to_owned()))?;
+                    let index: usize = fields[1].parse().map_err(|_| {
+                        IdentityError::InvalidInput("canon index is not a number".to_owned())
+                    })?;
                     let title = unescape(fields[2]);
                     while canonical_of_index.len() <= index {
                         canonical_of_index.push(None);
@@ -451,9 +476,11 @@ impl Catalog {
                         return Err(at());
                     }
                     let parse = |value: &str| -> Result<i64> {
-                        value
-                            .parse()
-                            .map_err(|_| IdentityError::InvalidInput("printing number is not an integer".to_owned()))
+                        value.parse().map_err(|_| {
+                            IdentityError::InvalidInput(
+                                "printing number is not an integer".to_owned(),
+                            )
+                        })
                     };
                     printings.push(CatalogPrinting {
                         scryfall_id: unescape(fields[1]),
@@ -473,7 +500,9 @@ impl Catalog {
                         .filter(|value| !value.is_empty())
                         .map(|value| {
                             value.parse::<u32>().map_err(|_| {
-                                IdentityError::InvalidInput("title printing index is not a number".to_owned())
+                                IdentityError::InvalidInput(
+                                    "title printing index is not a number".to_owned(),
+                                )
                             })
                         })
                         .collect::<Result<Vec<u32>>>()?;
@@ -490,9 +519,11 @@ impl Catalog {
                     if fields.len() != 4 {
                         return Err(at());
                     }
-                    let index: u32 = fields[3]
-                        .parse()
-                        .map_err(|_| IdentityError::InvalidInput("alias printing index is not a number".to_owned()))?;
+                    let index: u32 = fields[3].parse().map_err(|_| {
+                        IdentityError::InvalidInput(
+                            "alias printing index is not a number".to_owned(),
+                        )
+                    })?;
                     unique_alias
                         .entry(unescape(fields[1]))
                         .or_default()
@@ -554,7 +585,11 @@ impl Catalog {
             }
         }
         sheet_only.sort();
-        let ranked: Vec<String> = sets.iter().cloned().chain(sheet_only.iter().cloned()).collect();
+        let ranked: Vec<String> = sets
+            .iter()
+            .cloned()
+            .chain(sheet_only.iter().cloned())
+            .collect();
         for code in &sheet_only {
             set_lookup.insert(code.clone());
         }
@@ -569,7 +604,11 @@ impl Catalog {
 
         let physical: Vec<PhysicalKey> = printings
             .iter()
-            .map(|printing| physical_key(&printing.set, &printing.number, |code: &str| set_lookup.contains(code)))
+            .map(|printing| {
+                physical_key(&printing.set, &printing.number, |code: &str| {
+                    set_lookup.contains(code)
+                })
+            })
             .collect();
 
         let mut set_max: HashMap<String, i64> = HashMap::new();
@@ -582,7 +621,10 @@ impl Catalog {
         }
         for (index, printing) in printings.iter().enumerate() {
             let key = &physical[index];
-            if key.set != printing.set && key.number.chars().all(|c| c.is_ascii_digit()) && !key.number.is_empty() {
+            if key.set != printing.set
+                && key.number.chars().all(|c| c.is_ascii_digit())
+                && !key.number.is_empty()
+            {
                 let value = key.number.parse::<i64>().unwrap_or(0);
                 let entry = set_max.entry(key.set.clone()).or_insert(0);
                 *entry = (*entry).max(value);
@@ -594,7 +636,8 @@ impl Catalog {
         // prefix and sorts later is necessarily longer.
         let mut sorted: Vec<&String> = names.iter().collect();
         sorted.sort();
-        let mut prefix_of_longer: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut prefix_of_longer: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for (index, name) in sorted.iter().enumerate() {
             let mut next = index + 1;
             while next < sorted.len() && *sorted[next] == **name {
@@ -607,12 +650,17 @@ impl Catalog {
 
         let excluded_set: std::collections::HashSet<String> = excluded.iter().cloned().collect();
         let mut folded: HashMap<String, Option<FoldedKey>> = HashMap::new();
-        for (index, name) in names.iter().enumerate() {
+        for name in &names {
             let key = crate::text::fold_confusions(name);
             let title = if excluded_set.contains(name) {
                 None
             } else {
-                Some(name_canonical.get(name).cloned().unwrap_or_else(|| name.clone()))
+                Some(
+                    name_canonical
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| name.clone()),
+                )
             };
             match folded.entry(key) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
@@ -646,7 +694,10 @@ impl Catalog {
         let digit_codes: Vec<String> = {
             let mut codes: Vec<String> = set_lookup
                 .iter()
-                .filter(|code| code.chars().any(|c| c.is_ascii_digit()) && code.chars().any(|c| c.is_ascii_lowercase()))
+                .filter(|code| {
+                    code.chars().any(|c| c.is_ascii_digit())
+                        && code.chars().any(|c| c.is_ascii_lowercase())
+                })
                 .cloned()
                 .collect();
             codes.sort();
@@ -687,8 +738,9 @@ impl Catalog {
     /// plus every error [`Catalog::parse`] can return.
     #[cfg(feature = "index-io")]
     pub fn load_file(path: &std::path::Path) -> Result<Catalog> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| IdentityError::InvalidInput(format!("cannot read {}: {error}", path.display())))?;
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            IdentityError::InvalidInput(format!("cannot read {}: {error}", path.display()))
+        })?;
         Catalog::parse(&text)
     }
 }
@@ -714,12 +766,15 @@ fn unescape(field: &str) -> String {
         match chars.next() {
             Some('t') => out.push('\t'),
             Some('n') => out.push('\n'),
-            Some('\\') => out.push('\\'),
+            // An escaped backslash, and a backslash left at the end of the
+            // field, both stand for one backslash.
+            Some('\\') | None => out.push('\\'),
+            // Anything else was not an escape: the backslash is kept, so the
+            // reader sees what was written rather than losing a character.
             Some(other) => {
                 out.push('\\');
                 out.push(other);
             }
-            None => out.push('\\'),
         }
     }
     out
@@ -753,13 +808,28 @@ mod tests {
     fn parses_a_dump_and_derives_physical_keys() {
         let catalog = Catalog::parse(&dump()).expect("fixture catalog");
         assert_eq!(catalog.printings().len(), 3);
-        assert_eq!(catalog.physical_key_of(0).map(|k| k.set.as_str()), Some("le"));
-        assert_eq!(catalog.physical_key_of(1).map(|k| k.number.as_str()), Some("25"));
+        assert_eq!(
+            catalog.physical_key_of(0).map(|k| k.set.as_str()),
+            Some("le")
+        );
+        assert_eq!(
+            catalog.physical_key_of(1).map(|k| k.number.as_str()),
+            Some("25")
+        );
         // The List printing physically carries 2x2's footer.
         assert!(catalog.physical_key_of(2).is_some_and(|k| k.sheet));
-        assert_eq!(catalog.physical_key_of(2).map(|k| k.set.as_str()), Some("2x2"));
-        assert_eq!(catalog.physical_key_of(2).map(|k| k.number.as_str()), Some("25"));
-        assert_eq!(catalog.physical_key_of(2).map(|k| k.raw.as_str()), Some("25"));
+        assert_eq!(
+            catalog.physical_key_of(2).map(|k| k.set.as_str()),
+            Some("2x2")
+        );
+        assert_eq!(
+            catalog.physical_key_of(2).map(|k| k.number.as_str()),
+            Some("25")
+        );
+        assert_eq!(
+            catalog.physical_key_of(2).map(|k| k.raw.as_str()),
+            Some("25")
+        );
     }
 
     #[test]
@@ -784,22 +854,33 @@ mod tests {
         let catalog = Catalog::parse(&dump()).expect("fixture catalog");
         assert_eq!(catalog.canonical_name(3), "lightning bolt");
         assert_eq!(catalog.canonical_name(0), "forest");
-        assert_eq!(catalog.names_of_title("lightning bolt"), &vec!["lightning bolt".to_owned(), "plst alias".to_owned()][..]);
+        assert_eq!(
+            catalog.names_of_title("lightning bolt"),
+            &vec!["lightning bolt".to_owned(), "plst alias".to_owned()][..]
+        );
     }
 
     #[test]
     fn rejects_a_wrong_format_and_a_dangling_printing() {
         let mut wrong = dump().replace("v\t1", "v\t2");
         wrong.push_str("name\tonly\n");
-        assert_eq!(Catalog::parse(&wrong).expect_err("version").code(), "invalid_input");
+        assert_eq!(
+            Catalog::parse(&wrong).expect_err("version").code(),
+            "invalid_input"
+        );
         let dangling = format!("{}title\tforest\t99\n", dump());
         assert_eq!(
             Catalog::parse(&dangling).expect_err("dangling").code(),
             "invalid_input"
         );
-        assert_eq!(Catalog::parse("").expect_err("empty").code(), "invalid_input");
         assert_eq!(
-            Catalog::parse("v\t1\nnope\t1\n").expect_err("unknown record").code(),
+            Catalog::parse("").expect_err("empty").code(),
+            "invalid_input"
+        );
+        assert_eq!(
+            Catalog::parse("v\t1\nnope\t1\n")
+                .expect_err("unknown record")
+                .code(),
             "invalid_input"
         );
     }
@@ -810,19 +891,22 @@ mod tests {
         // unambiguous and a read can never inject a field separator.
         let dump_with_escapes = "v\t1\nname\ta\\tb\nname\tc\\\\nd\nprinting\t11111111-1111-1111-1111-111111111111\tle\t1\t19990101\t0\ntitle\ta\\tb\t0\n";
         let catalog = Catalog::parse(dump_with_escapes).expect("escapes");
-        assert_eq!(catalog.names(), &["a\tb".to_owned(), "c\\nd".to_owned()][..]);
+        assert_eq!(
+            catalog.names(),
+            &["a\tb".to_owned(), "c\\nd".to_owned()][..]
+        );
         assert_eq!(catalog.by_title("a\tb").len(), 1);
     }
 
     #[test]
     fn splits_sheet_numbers_only_where_the_pattern_holds() {
         let known = |code: &str| matches!(code, "ody" | "2x2" | "c17");
-        assert_eq!(physical_key("plst", "ODY-129", &known).set, "ody");
-        assert!(physical_key("plst", "ody-129", &known).sheet);
-        assert_eq!(physical_key("le", "1", &known).set, "le");
-        assert_eq!(physical_key("plst", "C17-53", &known).number, "53");
-        assert_eq!(physical_key("le", "12a", &known).number, "12a");
+        assert_eq!(physical_key("plst", "ODY-129", known).set, "ody");
+        assert!(physical_key("plst", "ody-129", known).sheet);
+        assert_eq!(physical_key("le", "1", known).set, "le");
+        assert_eq!(physical_key("plst", "C17-53", known).number, "53");
+        assert_eq!(physical_key("le", "12a", known).number, "12a");
         // A code the index does not know is not another set's footer.
-        assert_eq!(physical_key("plst", "zzz-1", &known).set, "plst");
+        assert_eq!(physical_key("plst", "zzz-1", known).set, "plst");
     }
 }
