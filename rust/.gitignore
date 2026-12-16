@@ -1,0 +1,7 @@
+# Isolated build outputs (never committed; rebuilt via rust/wasm/build.sh).
+/target-c/
+/target/
+# wasm-bindgen CLI installed once into the tree for reproducible bindings.
+/.tools/
+# Generated JS/WASM glue from the bridge build (reproducible; not committed).
+/wasm/pkg/

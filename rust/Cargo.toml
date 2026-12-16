@@ -1,0 +1,41 @@
+# Cardscan Rust workspace (C-owned).
+#
+# Members are added only when the crate exists and has been tested via
+# --manifest-path on its own (plan §2): A (cardscan-vision) and B
+# (cardscan-identity) join here at integration, after which C regenerates the
+# single lockfile. Until then only the bridge (C) is a member, so the workspace
+# builds and lints cleanly on its own.
+[workspace]
+resolver = "2"
+members = ["bridge"]
+# vision and identity are added at integration:
+#   members = ["bridge", "vision", "identity"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/Brenttime/cardscan"
+
+# Cardscan lint policy (engineering standards §10): clippy::pedantic at warning
+# level workspace-wide; each crate opts in with [lints] workspace = true. CI
+# runs clippy with -D warnings, which promotes these to errors. No blanket
+# suppression; narrow exceptions use #[expect(..., reason = "...")].
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Deliberate, reviewed departures from pedantic defaults:
+module_name_repetitions = "allow"   # types named after their module read better
+must_use_candidate = "allow"        # opt-in, not enforced across the boundary
+
+# Optimise the wasm target for size; the host loads the bridge in a worker.
+# Workspace-root profile (a member profile would be ignored).
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

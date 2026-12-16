@@ -1,0 +1,33 @@
+# cardscan-bridge: the WASM ABI boundary between the host and the engines (C).
+#
+# This crate owns the frozen JS<->WASM surface described by
+# contracts/v1/engine.d.ts: typed identifiers, the Outcome envelope, frame
+# metadata validation and the engine ABI handshake. The vision (A) and identity
+# (B) engines are separate crates linked at integration; the dispatch functions
+# here return `unsupported` until they are wired, so the host falls back to the
+# validated JS baseline by default.
+[package]
+name = "cardscan-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cardscan WASM ABI boundary: typed contracts, frame validation and engine handshake."
+
+[lints]
+workspace = true
+
+# `rlib` so the native test suite and the integration crates can link the
+# boundary as a library; `cdylib` so the wasm32 build emits a loadable .wasm
+# module for the host's bridge loader.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
