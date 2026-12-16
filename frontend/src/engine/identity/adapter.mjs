@@ -47,20 +47,51 @@ const BANDS = {
       { left: 0.016, right: 0.185, top: 0.948, bottom: 0.978 }
     ]
   },
+  // A sleeved stack: the rail covers the top of the card, so the footer bands
+  // sit lower than a card face's. These are the bands `layout.rs` requests for
+  // `Stack`; a stack is proved from its own visible footer, never from the
+  // title alone.
   stack: {
     title: [
       { left: 0.02, right: 0.76, top: 0.035, bottom: 0.091 },
       { left: 0.2, right: 0.72, top: 0.04, bottom: 0.097 }
     ],
-    footer: []
+    footer: [
+      { left: 0.016, right: 0.172, top: 0.958, bottom: 0.984 },
+      { left: 0.016, right: 0.172, top: 0.961, bottom: 0.987 },
+      { left: 0.044, right: 0.192, top: 0.968, bottom: 0.994 },
+      { left: 0.048, right: 0.192, top: 0.97, bottom: 0.993 }
+    ]
   },
+  // An inset sits inside a fitted border, so its footer line is inset too and
+  // the collector number is to the right of the set code rather than under it.
   inset: {
     title: [
       { left: 0.038, right: 0.76, top: 0.036, bottom: 0.092 },
       { left: 0.005, right: 0.81, top: 0.028, bottom: 0.098 }
     ],
-    footer: []
+    footer: [
+      { left: 0.02, right: 0.24, top: 0.93, bottom: 0.956 },
+      { left: 0.02, right: 0.24, top: 0.933, bottom: 0.959 },
+      { left: 0.24, right: 0.52, top: 0.93, bottom: 0.956 },
+      { left: 0.24, right: 0.52, top: 0.933, bottom: 0.959 }
+    ]
   }
+};
+
+/**
+ * Where each layout's footer physically is.
+ *
+ * `card` is the card's own printed footer, so a band that reads it is
+ * evidence about the card. `rail` and `inset` are the parts of a footer left
+ * visible around a sleeve rail or a fitted border; the engine only accepts
+ * them once the sampler confirms the band was actually in view.
+ */
+export const FOOTER_SOURCES = {
+  standard: "card",
+  paper: "card",
+  stack: "rail",
+  inset: "inset"
 };
 
 /** The recognizer's fixed strip height. */
@@ -76,14 +107,22 @@ const bad = (code, key) => ({ ok: false, code, key });
 const is_finite = (value) => typeof value === "number" && Number.isFinite(value);
 
 /**
- * Requests the strips a set of regions needs.
+ * Requests the strips a set of regions needs, as v1 `StripRequest`s.
  *
- * `regions` is `[{ id, layout, quad }]` where `quad` is four finite
- * `[x, y]` corners in upright order. A layout with no printable footer asks
- * for title strips only, so a rail or an inset is never resolved by a footer
- * it does not have.
+ * `regions` is `[{ id, trackId, layout, generation, quality }]`. Every region
+ * asks for the six bands the engine's proof reads - two titles, two set codes,
+ * two collector numbers - in that layout's own geometry, including the rail
+ * and inset layouts whose footer is not the card's own. No layout is
+ * title-only: a rail or an inset is proved from the part of its footer that is
+ * in view, or not proved at all.
  *
- * @returns Outcome of `{ requests: [{ id, region, kind, band, height }] }`.
+ * `rect` is `{ x, y, w, h }` in normalized upright coordinates, which is the
+ * band above written the way `contracts/v1/engine.d.ts` spells it. Every band
+ * is `required`: a band that cannot be sampled in bounds vetoes the attempt
+ * rather than silently thinning the evidence.
+ *
+ * @returns Outcome of `{ requests }` where each request carries the full
+ *   `RequestKey` and the band it wants.
  */
 export function plan(regions) {
   if (!Array.isArray(regions)) return bad("invalid_input", "regions");
@@ -96,28 +135,94 @@ export function plan(regions) {
     if (!LAYOUTS.includes(region.layout)) {
       return bad("unsupported", `${key}.layout`);
     }
+    const identity_key = request_key(region, key);
+    if (!identity_key.ok) return identity_key;
     const bands = BANDS[region.layout];
-    bands.title.forEach((band, index) => {
+    const ask = (band, strip_id, kind) => {
+      if (
+        !is_finite(band.left) ||
+        !is_finite(band.right) ||
+        !is_finite(band.top) ||
+        !is_finite(band.bottom) ||
+        band.left < 0 ||
+        band.right > 1 ||
+        band.top < 0 ||
+        band.bottom > 1 ||
+        band.left >= band.right ||
+        band.top >= band.bottom
+      ) {
+        // A required band out of bounds vetoes the attempt (engine.d.ts).
+        return bad("invalid_input", `${key}.${strip_id}.band`);
+      }
       requests.push({
-        id: `${region.id}:title:${index}`,
-        region: region.id,
-        kind: "title",
-        band,
-        height: REC_HEIGHT
+        stripId: strip_id,
+        key: identity_key.value,
+        rect: {
+          x: band.left,
+          y: band.top,
+          w: band.right - band.left,
+          h: band.bottom - band.top
+        },
+        treatment: FOOTER_SOURCES[region.layout] === "card" ? "rectified" : "enhanced",
+        outWidth: REC_MIN_WIDTH,
+        outHeight: REC_HEIGHT,
+        required: true,
+        kind,
+        band
       });
-    });
-    bands.footer.forEach((band, index) => {
-      requests.push({
-        id: `${region.id}:footer:${index}`,
-        region: region.id,
-        kind: index < 2 ? "set" : "collector",
-        band,
-        height: REC_HEIGHT
-      });
-    });
+      return ok(true);
+    };
+    for (const [index, band] of bands.title.entries()) {
+      const made = ask(band, `${region.id}:title:${index}`, "title");
+      if (!made.ok) return made;
+    }
+    for (const [index, band] of bands.footer.entries()) {
+      const made = ask(band, `${region.id}:footer:${index}`, index < 2 ? "set" : "collector");
+      if (!made.ok) return made;
+    }
   }
   return ok({ requests });
 }
+
+/**
+ * Builds the v1 request key of one region, refusing an incomplete one.
+ *
+ * The engine will not mix evidence across regions, frames, generations or
+ * attempts, so a request that cannot carry the whole key is rejected here
+ * rather than discovered later inside a proof.
+ *
+ * @returns Outcome of the key.
+ */
+export function request_key(region, at = "region") {
+  if (!region) return bad("invalid_input", at);
+  for (const field of ["epoch", "frameId", "trackId", "generation", "attemptId"]) {
+    const value = region[field];
+    if (typeof value !== "string" && typeof value !== "number") {
+      return bad("invalid_input", `${at}.${field}`);
+    }
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      return bad("invalid_input", `${at}.${field}`);
+    }
+  }
+  return ok({
+    epoch: region.epoch,
+    frameId: region.frameId,
+    regionId: region.id,
+    trackId: region.trackId,
+    generation: region.generation,
+    attemptId: region.attemptId
+  });
+}
+
+/** The six fields of the v1 request key; a partial key is not a key. */
+export const REQUEST_KEY_FIELDS = [
+  "epoch",
+  "frameId",
+  "regionId",
+  "trackId",
+  "generation",
+  "attemptId"
+];
 
 /**
  * Groups strips into recognition batches ordered by aspect ratio.
@@ -228,8 +333,8 @@ export function resolve(reads, index) {
     if (!read || typeof read.id !== "string" || typeof read.text !== "string") {
       return bad("invalid_input", key);
     }
-    if (typeof read.region !== "string" || typeof read.frame !== "string") {
-      return bad("invalid_input", `${key}.origin`);
+    if (!read.key || typeof read.key !== "object") {
+      return bad("invalid_input", `${key}.key`);
     }
     if (!STRIP_KINDS.includes(read.kind)) {
       return bad("unsupported", `${key}.kind`);
@@ -238,6 +343,19 @@ export function resolve(reads, index) {
       return bad("invalid_input", `${key}.confidence`);
     }
     decisions.push(index.decide(read));
+  }
+  // A read must carry the whole key, and no band may be read twice under one
+  // key: a strip that arrived on a later pass over the same pixels is not a
+  // second reading, and two reads of one band are one piece of evidence.
+  const seen = new Map();
+  for (const [position, read] of reads.entries()) {
+    const missing = REQUEST_KEY_FIELDS.filter((field) => read.key[field] === undefined);
+    if (missing.length > 0) {
+      return bad("invalid_input", `reads[${position}].key.${missing[0]}`);
+    }
+    const id = JSON.stringify([read.key, read.id]);
+    if (seen.has(id)) return bad("invalid_input", `reads[${position}].id`);
+    seen.set(id, read);
   }
   return ok({ decisions });
 }
