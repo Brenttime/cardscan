@@ -5,9 +5,16 @@
 //! (luma pyramid → gradient-line tracing → face pairing → candidate
 //! suppression). It is geometry only: it reports *where* cards are and their
 //! corners, never titles, identities or cached evidence.
+//!
+//! Numeric fidelity is part of the port: the JS control computes in float64
+//! throughout (pyramid sums, line fits, face scores) and truncates only when
+//! storing a pyramid pixel, so this port keeps `f64` for every accumulated
+//! value and mirrors each rounding, ceiling and comparison exactly. Any
+//! deviation changes which threshold a candidate crosses, which is a
+//! behavioral change, not noise.
 
 use crate::frame::FrameView;
-use crate::geometry::{order_quad, Point, Quad, RotationCw};
+use crate::geometry::{Point, Quad, RotationCw};
 use crate::orient;
 
 /// Scan mode changes scheduling, not truth standards.
@@ -29,7 +36,8 @@ pub struct Region {
     pub track_id: u64,
     /// Generation for a possible replacement of the same place.
     pub generation: u64,
-    /// Four source `(x, y)` corners, clockwise TL/TR/BR/BL in upright order.
+    /// Four source `(x, y)` corners, clockwise in the reading order chosen
+    /// by [`crate::orient`] (card-space TL first when unambiguous).
     pub quad: Quad,
     /// Clockwise rotation applied once to reach upright reading order.
     pub rotation_cw: RotationCw,
@@ -76,53 +84,64 @@ struct Level {
 struct Line {
     start: i32,
     end: i32,
-    s: f32,
-    b: f32,
-    length: f32,
+    s: f64,
+    b: f64,
+    length: f64,
     vertical: bool,
 }
 
-/// An active trace being extended row by row.
+/// An active trace being extended row by row. Mirrors the JS object fields;
+/// every fitted value is `f64` because the JS control accumulates in float64.
 #[derive(Clone, Debug)]
 struct Active {
     start: i32,
     end: i32,
     count: i32,
     sign: i32,
-    tt: f32,
-    tx: f32,
-    x: f32,
-    t: f32,
-    s: f32,
-    b: f32,
+    tt: f64,
+    tx: f64,
+    x: f64,
+    t: f64,
+    s: f64,
+    b: f64,
 }
 
 /// Build the isotropic luma pyramid level the detector traces on.
 ///
-/// Mirrors `regions.mjs::reduce`: a box average of luma at a step that keeps
-/// the long edge near 1152 pixels.
+/// Mirrors `regions.mjs::reduce` exactly: the luma weight is `(R + 2G + B)`
+/// (not Rec. 601), the block sum is accumulated exactly, the divisor is
+/// `4 * step * step`, and the stored pyramid pixel truncates the quotient —
+/// exactly the JS `Uint8Array` assignment semantics.
 fn reduce(frame: &FrameView<'_>) -> Level {
     let width = frame.meta().width as usize;
     let height = frame.meta().height as usize;
     let long = width.max(height);
-    let step = (1).max((long as f32 / 1152.0).round() as usize);
+    // `Math.max(1, Math.round(max(w, h) / 1152))`, in float64 like the JS.
+    let step = (1).max((long as f64 / 1152.0).round() as usize);
     let w = width / step;
     let h = height / step;
     let mut pixels = vec![0u8; w * h];
+    let stride = frame.meta().stride_bytes;
     for y in 0..h {
         for x in 0..w {
-            // Box average of luma over the step x step block.
-            let mut sum = 0u32;
-            let mut n = 0u32;
+            // `sum += data[p] + 2 * data[p + 1] + data[p + 2]` over the block.
+            // The JS sum is a float64 accumulator over exact integers, so a
+            // u64 accumulator is bit-identical here.
+            let mut sum = 0u64;
             for j in 0..step {
+                let row = y * step + j;
+                let base = row * stride + x * step * 4;
                 for i in 0..step {
-                    let px = (x * step + i) as u32;
-                    let py = (y * step + j) as u32;
-                    sum += u32::from(frame.luma(px, py));
-                    n += 1;
+                    let o = base + i * 4;
+                    sum += u64::from(frame.data()[o])
+                        + 2 * u64::from(frame.data()[o + 1])
+                        + u64::from(frame.data()[o + 2]);
                 }
             }
-            pixels[y * w + x] = (sum / n.max(1)) as u8;
+            // `pixels[y * w + x] = sum / (4 * step * step)` — float64 division
+            // then truncation (ToUint8), matching the JS store.
+            let value = sum as f64 / (4.0 * (step as f64) * (step as f64));
+            pixels[y * w + x] = value as u32 as u8;
         }
     }
     Level { pixels, w, h, step }
@@ -131,35 +150,37 @@ fn reduce(frame: &FrameView<'_>) -> Level {
 /// Follow local gradient maxima in one scan direction, keeping a track through
 /// small gaps but breaking on drift from the accumulated line fit.
 ///
-/// Port of `regions.mjs::trace`.
+/// Port of `regions.mjs::trace`. Gradient maxima are stored as the JS
+/// `Int16Array` (integer luma differences); line fits use `f64`.
 fn trace(level: &Level, vertical: bool, reverse: bool) -> Vec<Line> {
     let (n, rows) = if vertical {
         (level.w, level.h)
     } else {
         (level.h, level.w)
     };
-    if n < 3 || rows < 3 {
-        return vec![];
-    }
     let dx = if vertical { 1 } else { level.w };
     let dy = if vertical { level.w } else { 1 };
+    let pixels = &level.pixels;
     let mut lines: Vec<Line> = vec![];
-    let mut peaks = vec![0f32; n];
-    let min_len = (30).max((126 / level.step.max(1)) as i32);
+    // `new Int16Array(n)` — integer gradient peaks, rewritten per row.
+    let mut peaks = vec![0i32; n];
+    // `Math.max(30, Math.round(126 / step))`, in float64 like the JS
+    // (`Math.round` rounds halves away from zero, as `f64::round` does).
+    let min_len = (30).max((126.0 / level.step as f64).round() as i32);
     let mut active: Vec<Active> = vec![];
 
-    // finish: emit a line if it is long, dense and near-axis-aligned.
-    let finish = |l: &Active, lines: &mut Vec<Line>, reverse: bool| {
-        let span = (l.end - l.start + 1) as f32;
+    // `finish`: emit a line if it is long, dense and near-axis-aligned.
+    let finish = |l: &Active, lines: &mut Vec<Line>| {
+        let span = (l.end - l.start + 1) as f64;
         let length = span * (1.0 + l.s * l.s).sqrt();
-        let density = l.count as f32 / span;
-        if length >= min_len as f32 && density >= 0.64 && l.s.abs() < 1.1 {
+        let density = l.count as f64 / span;
+        if length >= min_len as f64 && density >= 0.64 && l.s.abs() < 1.1 {
             let (mut start, mut end, mut s, mut b) = (l.start, l.end, l.s, l.b);
             if reverse {
-                b += (l.end - l.start) as f32 * l.s;
+                b += (l.end - l.start) as f64 * l.s;
                 s = -l.s;
-                let ns = rows as i32 - 1 - end;
-                let ne = rows as i32 - 1 - start;
+                // Simultaneous swap, like the JS destructuring assignment.
+                let (ns, ne) = (rows as i32 - 1 - end, rows as i32 - 1 - start);
                 start = ns;
                 end = ne;
             }
@@ -175,227 +196,246 @@ fn trace(level: &Level, vertical: bool, reverse: bool) -> Vec<Line> {
     };
 
     for y in 1..rows as i32 - 1 {
-        let mut a = 0.0f32;
-        let mut b = 0.0f32;
+        let mut a = 0i32;
+        let mut b = 0i32;
         let row = if reverse { rows as i32 - 1 - y } else { y };
-        let mut k = row as usize * dy + dx;
+        let mut k = (row as usize) * dy + dx;
         for x in 1..n as i32 - 1 {
-            let g = level.pixels[k + dx] as f32 - level.pixels[k - dx] as f32;
-            peaks[x as usize - 1] = if b.abs() >= 12.0 && b.abs() >= a.abs() && b.abs() > g.abs() {
-                b
-            } else {
-                0.0
-            };
+            let g = pixels[k + dx] as i32 - pixels[k - dx] as i32;
+            peaks[x as usize - 1] =
+                if b.abs() >= 12 && b.abs() >= a.abs() && b.abs() > g.abs() { b } else { 0 };
             a = b;
             b = g;
             k += dx;
         }
-        let mut keep = 0usize;
-        let mut new_active: Vec<Active> = Vec::with_capacity(active.len());
+        let mut new_active: Vec<Active> = Vec::with_capacity(active.len() + 16);
         for l in &active {
-            let t = y - l.start;
-            let pred = l.b + l.s * t as f32;
-            let mut best = 0.0f32;
-            let mut p = 0i32;
-            let mut found = false;
+            let t = (y - l.start) as f64;
+            let pred = l.b + l.s * t;
+            // `for (let x = Math.ceil(pred - 1.85); x <= pred + 1.85; x++)`.
             let lo = (pred - 1.85).ceil() as i32;
-            let hi = (pred + 1.85) as i32;
-            for x in lo..=hi {
-                if x < 1 || x >= n as i32 - 2 {
-                    continue;
-                }
-                let strength = peaks[x as usize] * l.sign as f32;
-                if strength > 0.0 {
-                    let score = strength.min(40.0) + 20.0 - 14.0 * (pred - x as f32).abs();
-                    if score > best {
-                        best = score;
-                        p = x;
-                        found = true;
+            let mut best = 0.0f64;
+            let mut p = 0i32;
+            let mut x = lo;
+            while (x as f64) <= pred + 1.85 {
+                if x >= 1 && x < n as i32 - 2 {
+                    let strength = (peaks[x as usize] * l.sign) as f64;
+                    if strength > 0.0 {
+                        let score = strength.min(40.0) + 20.0 - 14.0 * (pred - x as f64).abs();
+                        if score > best {
+                            best = score;
+                            p = x;
+                        }
                     }
                 }
+                x += 1;
             }
-            if found {
-                peaks[p as usize] = 0.0;
-                let mut nl = l.clone();
+            let mut nl = l.clone();
+            if best > 0.0 {
+                peaks[p as usize] = 0;
                 nl.end = y;
                 nl.count += 1;
-                nl.tt += t as f32 * t as f32;
-                nl.tx += t as f32 * p as f32;
-                nl.x += p as f32;
-                nl.t += t as f32;
-                let denom = nl.tt * nl.count as f32 - nl.t * nl.t;
-                if denom.abs() > 1e-6 {
-                    nl.s = (nl.tx * nl.count as f32 - nl.t * nl.x) / denom;
-                    nl.b = (nl.x - nl.t * nl.s) / nl.count as f32;
-                }
-                let gap = y - nl.end;
-                let allow = if nl.count >= 10 { 6 } else { 2 };
-                if gap > allow {
-                    finish(&nl, &mut lines, reverse);
-                } else {
-                    new_active.push(nl);
-                    let _ = &mut keep;
-                }
+                nl.tt += t * t;
+                nl.tx += t * p as f64;
+                nl.x += p as f64;
+                nl.t += t;
+                // No denominator guard: the JS divides unconditionally and an
+                // infinite/NaN slope simply fails the `|s| < 1.1` gate later.
+                nl.s = (nl.tx * nl.count as f64 - nl.t * nl.x)
+                    / (nl.tt * nl.count as f64 - nl.t * nl.t);
+                nl.b = (nl.x - nl.t * nl.s) / nl.count as f64;
+            }
+            let gap = (y - nl.end) as i64;
+            let allow = i64::from(if nl.count >= 10 { 6 } else { 2 });
+            if gap > allow {
+                finish(&nl, &mut lines);
             } else {
-                // Dropped: the line ended without a matching peak this row.
-                let gap = y - l.end;
-                let allow = if l.count >= 10 { 6 } else { 2 };
-                if gap > allow {
-                    finish(l, &mut lines, reverse);
-                } else {
-                    new_active.push(l.clone());
-                }
+                new_active.push(nl);
             }
         }
         active = new_active;
         for x in 1..n as i32 - 2 {
-            if peaks[x as usize] != 0.0 {
+            if peaks[x as usize] != 0 {
                 active.push(Active {
                     start: y,
                     end: y,
                     count: 1,
-                    sign: if peaks[x as usize] > 0.0 { 1 } else { -1 },
+                    sign: if peaks[x as usize] > 0 { 1 } else { -1 },
                     tt: 0.0,
                     tx: 0.0,
-                    x: x as f32,
+                    x: x as f64,
                     t: 0.0,
                     s: 0.0,
-                    b: x as f32,
+                    b: x as f64,
                 });
             }
         }
     }
     for l in &active {
-        finish(l, &mut lines, reverse);
+        finish(l, &mut lines);
     }
     lines
 }
 
-/// Inspect a level by tracing in all four directions.
+/// Inspect a level by tracing in all four directions. Port of
+/// `regions.mjs::inspect`: the sort is stable, matching V8's stable sort and
+/// Rust's stable `sort_by`, with trace order
+/// vertical-forward, horizontal-forward, vertical-reverse, horizontal-reverse.
 fn inspect(level: &Level) -> Vec<Line> {
     let mut lines = trace(level, true, false);
     lines.extend(trace(level, false, false));
     lines.extend(trace(level, true, true));
     lines.extend(trace(level, false, true));
-    lines.sort_by(|a, b| {
-        b.length
-            .partial_cmp(&a.length)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    lines.sort_by(|a, b| b.length.partial_cmp(&a.length).unwrap_or(std::cmp::Ordering::Equal));
     lines
 }
 
-fn cross(v: &Line, h: &Line) -> Point {
-    let x = (v.b + v.s * (h.b - h.start as f32 * h.s - v.start as f32)) / (1.0 - v.s * h.s);
-    Point::new(x, h.b + (x - h.start as f32) * h.s)
+/// The float64 intersection of a vertical and a horizontal line.
+fn cross_f64(v: &Line, h: &Line) -> (f64, f64) {
+    let x = (v.b + v.s * (h.b - h.start as f64 * h.s - v.start as f64)) / (1.0 - v.s * h.s);
+    (x, h.b + (x - h.start as f64) * h.s)
 }
 
-fn support(l: &Line, a: i32, b: i32) -> f32 {
-    let len = (b - a) as f32;
-    let overlap = (b.min(l.end) - a.max(l.start)) as f32;
-    overlap / len.max((l.end - l.start) as f32)
+/// Overlap fraction of line `l` over `[a, b]`. Port of `regions.mjs::support`;
+/// the JS passes float endpoints (intersection coordinates), so `a`/`b` are
+/// `f64` here too.
+fn support(l: &Line, a: f64, b: f64) -> f64 {
+    let len = b - a;
+    let overlap = b.min(l.end as f64) - a.max(l.start as f64);
+    overlap / len.max((l.end - l.start) as f64)
+}
+
+/// A quad corner in level space, float64 all the way through selection; the
+/// JS control never narrows to float32 before the detector returns.
+type QuadF64 = [[f64; 2]; 4];
+
+/// A face edge: the two side-line intersections and the supporting horizontal.
+struct Edge {
+    a: (f64, f64),
+    b: (f64, f64),
+    l: usize,
+    fit: f64,
 }
 
 /// Pair vertical and horizontal lines into card faces, preferring complete
 /// outer borders over smaller inner panels. Port of `regions.mjs::faces`.
-fn faces(level: &Level, lines: &[Line]) -> Vec<(Quad, f32)> {
-    let (w, h) = (level.w as f32, level.h as f32);
-    let mut vs: Vec<&Line> = vec![];
-    let mut hs: Vec<&Line> = vec![];
-    for l in lines {
+fn faces(level: &Level, lines: &[Line]) -> Vec<(QuadF64, f64)> {
+    let w = level.w as f64;
+    let h = level.h as f64;
+    let mut vs: Vec<usize> = vec![];
+    let mut hs: Vec<usize> = vec![];
+    for (li, l) in lines.iter().enumerate() {
         let axis = if l.vertical { &mut vs } else { &mut hs };
         if axis.len() == 112 {
             continue;
         }
-        let dup = axis.iter().any(|k| {
-            (k.s - l.s).abs() * l.length < 1.2
-                && (k.start - l.start).abs() < 5
-                && (k.end - l.end).abs() < 5
-                && (k.b + (l.start - k.start) as f32 * k.s - l.b).abs() < 0.8
+        let dup = axis.iter().any(|&k| {
+            let other = &lines[k];
+            (other.s - l.s).abs() * l.length < 1.2
+                && (other.start - l.start).abs() < 5
+                && (other.end - l.end).abs() < 5
+                && (other.b + (l.start - other.start) as f64 * other.s - l.b).abs() < 0.8
         });
         if !dup {
-            axis.push(l);
+            axis.push(li);
         }
     }
-    let mut out: Vec<(Quad, f32)> = vec![];
-    for left in &vs {
-        for right in &vs {
+    let mut out: Vec<(QuadF64, f64)> = vec![];
+    for &li in &vs {
+        let left = &lines[li];
+        for &ri in &vs {
+            let right = &lines[ri];
             if (left.s - right.s).abs() > 0.09 {
                 continue;
             }
-            let overlap = (left.end.min(right.end) - left.start.max(right.start)) as f32;
+            let overlap = (left.end.min(right.end) - left.start.max(right.start)) as f64;
             if overlap < 0.38 * left.length.max(right.length) {
                 continue;
             }
-            let mid = (left.start + left.end + right.start + right.end) as f32 / 4.0;
-            let span = (right.b + (mid - right.start as f32) * right.s
+            let mid = (left.start + left.end + right.start + right.end) as f64 / 4.0;
+            let span = (right.b + (mid - right.start as f64) * right.s
                 - left.b
-                - (mid - left.start as f32) * left.s)
-                / (1.0 + left.s * left.s).sqrt();
+                - (mid - left.start as f64) * left.s)
+                / left.s.hypot(1.0);
             let height = left.length.max(right.length);
             if span < 0.58 * height || span > 1.78 * height {
                 continue;
             }
-            let mut edges: Vec<(Point, Point, &Line, f32)> = vec![];
-            for l in &hs {
+            let mut edges: Vec<Edge> = vec![];
+            for &hi in &hs {
+                let l = &lines[hi];
                 if l.length < span * 0.5 || l.length > span * 1.5 {
                     continue;
                 }
-                if (l.s + f32::midpoint(left.s, right.s)).abs() > 0.13 {
+                // The donor's exact formula `|l.s + (left.s + right.s) / 2|`;
+                // the midpoint is kept verbatim so a float64 match is a match.
+                #[allow(clippy::manual_midpoint)]
+                if (l.s + (left.s + right.s) / 2.0).abs() > 0.13 {
                     continue;
                 }
-                let a = cross(left, l);
-                let b = cross(right, l);
-                if a.x < 0.0 || b.x > w || a.y.min(b.y) < 0.0 || a.y.max(b.y) > h {
+                let a = cross_f64(left, l);
+                let b = cross_f64(right, l);
+                if a.0 < 0.0 || b.0 > w || a.1.min(b.1) < 0.0 || a.1.max(b.1) > h {
                     continue;
                 }
-                let fit = support(l, a.x as i32, b.x as i32);
+                let fit = support(l, a.0, b.0);
                 if fit > 0.56 {
-                    edges.push((a, b, l, fit));
+                    edges.push(Edge {
+                        a,
+                        b,
+                        l: hi,
+                        fit,
+                    });
                 }
             }
-            let mut winner: Option<(f32, &Line, &Line)> = None;
-            for (ti, t) in edges.iter().enumerate() {
-                for u in &edges[ti + 1..] {
-                    if (t.2.s - u.2.s).abs() > 0.09 || t.0.y >= u.0.y {
+            // For a given pair of sides, nearby double borders do not need to
+            // materialize thousands of near-identical quads. The JS scans all
+            // ordered pairs (skipping `t.a.y >= u.a.y`), not just vec order.
+            let mut winner: Option<(f64, usize, usize)> = None;
+            for t in &edges {
+                for u in &edges {
+                    let tl = &lines[t.l];
+                    let ul = &lines[u.l];
+                    if (tl.s - ul.s).abs() > 0.09 || t.a.1 >= u.a.1 {
                         continue;
                     }
-                    let v1 = support(left, t.0.y as i32, u.0.y as i32);
-                    let v2 = support(right, t.1.y as i32, u.1.y as i32);
+                    let v1 = support(left, t.a.1, u.a.1);
+                    let v2 = support(right, t.b.1, u.b.1);
                     if v1.min(v2) < 0.57 {
                         continue;
                     }
-                    let tall =
-                        ((u.0.y - t.0.y + u.1.y - t.1.y) * (1.0 + left.s * left.s).sqrt()) / 2.0;
+                    let tall = ((u.a.1 - t.a.1 + u.b.1 - t.b.1) * left.s.hypot(1.0)) / 2.0;
                     let ratio = span.min(tall) / span.max(tall);
                     if ratio < 0.63 || ratio > 0.8 {
                         continue;
                     }
-                    let square = (left.s + right.s + t.2.s + u.2.s).abs() / 4.0;
-                    let skew = (left.s - right.s).abs() + (t.2.s - u.2.s).abs();
-                    let score = v1 + v2 + t.3 + u.3
+                    let square = (left.s + right.s + tl.s + ul.s).abs() / 4.0;
+                    let skew = (left.s - right.s).abs() + (tl.s - ul.s).abs();
+                    let score = v1 + v2 + t.fit + u.fit
                         - 9.0 * (ratio - 0.716).abs()
                         - 10.0 * square
                         - 9.0 * skew
                         + (tall + span).min(405.0) / 166.0
                         + (tall + span).min(850.0) / 625.0;
-                    if score >= 4.05 && winner.as_ref().is_none_or(|&(ws, _, _)| ws < score) {
-                        winner = Some((score, t.2, u.2));
+                    let better = match &winner {
+                        Some((ws, _, _)) => *ws < score,
+                        None => true,
+                    };
+                    if score >= 4.05 && better {
+                        winner = Some((score, t.l, u.l));
                     }
                 }
             }
-            if let Some((score, t, u)) = winner {
-                let scale = level.step as f32;
-                let a = cross(left, t);
-                let b = cross(right, t);
-                let c = cross(right, u);
-                let d = cross(left, u);
-                let quad: Quad = [a, b, c, d]
-                    .iter()
-                    .map(|p| Point::new((p.x + 0.5) * scale, (p.y + 0.5) * scale))
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("four corners");
+            if let Some((score, ti, ui)) = winner {
+                let tl = &lines[ti];
+                let ul = &lines[ui];
+                let scale = level.step as f64;
+                let a = cross_f64(left, tl);
+                let b = cross_f64(right, tl);
+                let c = cross_f64(right, ul);
+                let d = cross_f64(left, ul);
+                let to_pt = |(x, y): (f64, f64)| [(x + 0.5) * scale, (y + 0.5) * scale];
+                let quad: QuadF64 = [to_pt(a), to_pt(b), to_pt(c), to_pt(d)];
                 out.push((quad, score));
             }
         }
@@ -404,50 +444,88 @@ fn faces(level: &Level, lines: &[Line]) -> Vec<(Quad, f32)> {
     out
 }
 
-fn box_of(q: &Quad) -> (f32, f32, f32, f32) {
-    let xs: Vec<f32> = q.iter().map(|p| p.x).collect();
-    let ys: Vec<f32> = q.iter().map(|p| p.y).collect();
-    let x = xs.iter().copied().fold(f32::INFINITY, f32::min);
-    let y = ys.iter().copied().fold(f32::INFINITY, f32::min);
-    (
-        x,
-        y,
-        xs.iter().copied().fold(f32::NEG_INFINITY, f32::max) - x,
-        ys.iter().copied().fold(f32::NEG_INFINITY, f32::max) - y,
-    )
+fn box_of(q: &QuadF64) -> (f64, f64, f64, f64) {
+    let x = q.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let y = q.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let w = q.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max) - x;
+    let h = q.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) - y;
+    (x, y, w, h)
 }
 
-fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+fn overlaps(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
     let x = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
     let y = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
     x > 0.0 && y > 0.0 && x * y > 0.56 * (a.2 * a.3).min(b.2 * b.3)
 }
 
+/// One selected candidate in JS detector order: the quad exactly as `faces`
+/// produced it (possibly rotated a quarter turn for portrait order), its axis
+/// bounds and score.
+#[derive(Clone, Copy, Debug)]
+pub struct Selected {
+    quad: QuadF64,
+    bounds: (f64, f64, f64, f64),
+    score: f64,
+    rotated: bool,
+}
+
 /// Select non-overlapping candidates, best first, capped at 12. Port of
-/// `regions.mjs::select`.
-fn select(level: &Level) -> Vec<(Quad, f32)> {
+/// `regions.mjs::select`: the JS only rotates the corner array (no reorder),
+/// so this port keeps the same corner sequence; canonical upright ordering is
+/// the orientation step's job, not the detector's.
+fn select(level: &Level) -> Vec<Selected> {
     let found = inspect(level);
-    let mut selected: Vec<(Quad, f32)> = vec![];
-    let mut bounds_list: Vec<(f32, f32, f32, f32)> = vec![];
+    let mut selected: Vec<Selected> = vec![];
     for (quad, score) in faces(level, &found) {
         let bounds = box_of(&quad);
-        if bounds_list.iter().any(|b| overlaps(*b, bounds)) {
+        if selected.iter().any(|s| overlaps(s.bounds, bounds)) {
             continue;
         }
-        // Rotate landscape candidates so the quad is portrait-ordered.
         let rotated = bounds.2 > bounds.3;
         let q = if rotated {
-            order_quad(&[quad[3], quad[0], quad[1], quad[2]])
+            [quad[3], quad[0], quad[1], quad[2]]
         } else {
-            order_quad(&quad)
+            quad
         };
-        selected.push((q, score));
-        bounds_list.push(bounds);
+        selected.push(Selected {
+            quad: q,
+            bounds,
+            score,
+            rotated,
+        });
         if selected.len() == 12 {
             break;
         }
     }
     selected
+}
+
+/// Build the oriented [`Region`] list from selected candidates. Shared by the
+/// stateless and memoizing entry points.
+fn to_regions(frame: &FrameView<'_>, found: Vec<Selected>) -> Regions {
+    let mut regions = Vec::with_capacity(found.len());
+    for (i, s) in found.into_iter().enumerate() {
+        // The contract quad is float32; every decision above was float64,
+        // exactly as in the JS control.
+        let quad: Quad = [
+            Point::new(s.quad[0][0] as f32, s.quad[0][1] as f32),
+            Point::new(s.quad[1][0] as f32, s.quad[1][1] as f32),
+            Point::new(s.quad[2][0] as f32, s.quad[2][1] as f32),
+            Point::new(s.quad[3][0] as f32, s.quad[3][1] as f32),
+        ];
+        let orientation = orient::detect(frame, &quad, s.rotated);
+        regions.push(Region {
+            region_id: i as u32,
+            track_id: 0,
+            generation: 0,
+            quad: orientation.quad,
+            rotation_cw: orientation.rotation,
+            layout: "standard",
+            quality: (s.score as f32 / 8.0).clamp(0.0, 1.0),
+            priority: 0,
+        });
+    }
+    Regions { regions }
 }
 
 /// Run detection on `frame` and return oriented regions.
@@ -461,23 +539,22 @@ pub fn detect(frame: &FrameView<'_>) -> Result<Regions, DetectError> {
         return Err(DetectError::FrameTooSmall);
     }
     let level = reduce(frame);
-    let found = select(&level);
-    let mut regions = Vec::with_capacity(found.len());
-    for (i, (quad, score)) in found.into_iter().enumerate() {
-        let orientation = orient::detect(frame, &quad);
-        let quality = (score / 8.0).clamp(0.0, 1.0);
-        regions.push(Region {
-            region_id: i as u32,
-            track_id: 0,
-            generation: 0,
-            quad: orientation.quad,
-            rotation_cw: orientation.rotation,
-            layout: "standard",
-            quality,
-            priority: 0,
-        });
+    Ok(to_regions(frame, select(&level)))
+}
+
+/// The selected candidates without orientation, for parity tests and harnesses.
+///
+/// # Errors
+///
+/// [`DetectError::FrameTooSmall`] when either dimension is below the
+/// detector's 8-pixel floor.
+#[cfg(any(test, feature = "parity-dump"))]
+pub fn selected_candidates(frame: &FrameView<'_>) -> Result<Vec<Selected>, DetectError> {
+    if frame.meta().width < 8 || frame.meta().height < 8 {
+        return Err(DetectError::FrameTooSmall);
     }
-    Ok(Regions { regions })
+    let level = reduce(frame);
+    Ok(select(&level))
 }
 
 /// A memoizing detector: re-trace only when the frame pixels change, so a static
@@ -512,25 +589,106 @@ impl RegionDetector {
                 return Ok(cached.clone());
             }
         }
-        let found = select(&level);
-        let mut regions = Vec::with_capacity(found.len());
-        for (i, (quad, score)) in found.into_iter().enumerate() {
-            let orientation = orient::detect(frame, &quad);
-            regions.push(Region {
-                region_id: i as u32,
-                track_id: 0,
-                generation: 0,
-                quad: orientation.quad,
-                rotation_cw: orientation.rotation,
-                layout: "standard",
-                quality: (score / 8.0).clamp(0.0, 1.0),
-                priority: 0,
-            });
-        }
-        let result = Regions { regions };
+        let result = to_regions(frame, select(&level));
         self.previous = Some(level);
         self.cached = Some(result.clone());
         Ok(result)
+    }
+}
+
+/// Test-only intermediate-value dumps for JS parity comparison. Exposed under
+/// the `parity-dump` feature so normal and WASM builds stay lean.
+#[cfg(feature = "parity-dump")]
+pub mod parity {
+    use super::Line;
+    use crate::frame::FrameView;
+
+    /// The full stage trace of the detector on one frame, rendered as JSON
+    /// with the same field names the JS parity harness emits.
+    pub struct StageDump;
+
+    impl StageDump {
+        /// Reduce, trace (all four directions), inspect and select, dumped as
+        /// JSON. Pyramid pixels are exact `u8`; float values print with Rust's
+        /// shortest round-trip representation so a float64 match is visible.
+        #[must_use]
+        pub fn json(frame: &FrameView<'_>) -> String {
+            let level = super::reduce(frame);
+            let mut out = String::new();
+            out.push_str(&format!(
+                "{{\"step\":{},\"w\":{},\"h\":{},\"pixels\":[",
+                level.step, level.w, level.h
+            ));
+            for (i, p) in level.pixels.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&p.to_string());
+            }
+            out.push_str("],\"traces\":{");
+            for (name, vertical, reverse) in [
+                ("vf", true, false),
+                ("hf", false, false),
+                ("vr", true, true),
+                ("hr", false, true),
+            ] {
+                let lines = super::trace(&level, vertical, reverse);
+                out.push_str(&format!("\"{name}\":["));
+                for (i, l) in lines.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&line_json(l));
+                }
+                out.push_str("],");
+            }
+            out.push_str("\"inspect_count\":");
+            out.push_str(&super::inspect(&level).len().to_string());
+            out.push_str("},\"selected\":[");
+            match super::selected_candidates(frame) {
+                Ok(sel) => {
+                    for (i, s) in sel.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(&format!(
+                            "{{\"score\":{},\"rotated\":{},\"bounds\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}},\"quad\":[",
+                            s.score,
+                            s.rotated,
+                            s.bounds.0,
+                            s.bounds.1,
+                            s.bounds.2,
+                            s.bounds.3,
+                        ));
+                        for (j, p) in s.quad.iter().enumerate() {
+                            if j > 0 {
+                                out.push(',');
+                            }
+                            out.push_str(&format!(
+                                "{{\"x\":{},\"y\":{}}}",
+                                p[0], p[1]
+                            ));
+                        }
+                        out.push_str("]}");
+                    }
+                }
+                Err(e) => out.push_str(&format!("\"error\":\"{e}\"")),
+            }
+            out.push_str("]}");
+            out
+        }
+    }
+
+    fn line_json(l: &Line) -> String {
+        format!(
+            "{{\"start\":{},\"end\":{},\"s\":{},\"b\":{},\"length\":{},\"vertical\":{}}}",
+            l.start,
+            l.end,
+            l.s,
+            l.b,
+            l.length,
+            l.vertical
+        )
     }
 }
 
@@ -589,5 +747,41 @@ mod tests {
         // Long edge near 1152 => step 1 for a 1152 frame.
         assert!(level.step >= 1);
         assert!(level.w * level.h <= 1152 * 1152);
+    }
+
+    #[test]
+    fn reduce_uses_the_js_luma_weight() {
+        // R=255, G=0, B=0: JS luma weight (R + 2G + B)/4 = 63.75 -> 63, while
+        // Rec. 601 would give 76. The port must match the JS control.
+        let mut data = vec![0u8; 16 * 4];
+        data[0] = 255; // R of pixel (0,0)
+        data[1] = 0;
+        data[2] = 0;
+        let frame = crate::FrameView::try_new(meta(4, 4), &data).unwrap();
+        let level = reduce(&frame);
+        assert_eq!(level.pixels[0], 63);
+    }
+
+    #[test]
+    fn a_filled_dark_card_on_light_bg_is_found() {
+        // 300x420 dark card on a light background inside a 640x480 frame.
+        let (w, h) = (640u32, 480u32);
+        let mut data = vec![230u8; (w as usize) * (h as usize) * 4];
+        for y in 40..460u32 {
+            for x in 170..470u32 {
+                let o = (y * w + x) as usize * 4;
+                data[o] = 30;
+                data[o + 1] = 30;
+                data[o + 2] = 30;
+            }
+        }
+        let frame = crate::FrameView::try_new(meta(w, h), &data).unwrap();
+        let regions = detect(&frame).unwrap();
+        assert_eq!(regions.regions.len(), 1, "one card must be found");
+        let r = &regions.regions[0];
+        for p in &r.quad {
+            assert!(p.x >= 160.0 && p.x <= 480.0, "x {} in range", p.x);
+            assert!(p.y >= 30.0 && p.y <= 470.0, "y {} in range", p.y);
+        }
     }
 }
