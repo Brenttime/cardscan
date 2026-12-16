@@ -1,0 +1,51 @@
+# Self-contained vision crate (lane A). Pure, synchronous, safe Rust with no
+# browser, ONNX, Axum, SQLite or GPU dependency, so the same source compiles
+# for the host and for wasm32-unknown-unknown. The platform lane (C) consumes
+# this as an `rlib` from `rust/bridge`; nothing here imports the bridge.
+[package]
+name = "cardscan-vision"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Portable geometry, rectification, detection, tracking and bounded scheduling for the Cardscan scanner."
+
+# `rlib` is the reusable artifact C links from the wasm-bindgen bridge.
+[lib]
+name = "cardscan_vision"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Lanes are independent manifests: no workspace inheritance, no shared lockfile.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# The lints below are deliberately relaxed for a pure numeric / geometry crate.
+# Each is justified rather than suppressed to hide a real defect:
+#
+# * cast_* — rectification, rectification sampling and the luma pyramid convert
+#   constantly between u32 pixel coordinates, usize buffer indices and f32/f64
+#   normalized geometry. Every conversion here is range-checked at the frame
+#   boundary (FrameView) or operates on values already known to fit; the
+#   alternative is a forest of `try_from(...).unwrap_or_default()` that would
+#   silently change pixels. The conversions are audited in review, not elided.
+# * many_single_char_names — the ported line-tracing and face-pairing maths use
+#   single-letter accumulators (a, b, s, t, x, y) exactly as the reference
+#   implementation; renaming them would obscure fidelity with the donor.
+# * too_many_lines — `trace` and `faces` are long because they are a faithful
+#   port of a single-pass detector; splitting them mid-scan would change the
+#   running statistics. The seams are documented in-place instead.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_lossless = "allow"
+many_single_char_names = "allow"
+too_many_lines = "allow"
