@@ -1,0 +1,38 @@
+# Lane B (identity) manifest. Self-contained on purpose: no dependencies, no
+# workspace membership until C adds this crate at integration time.
+#
+#   cargo test  --manifest-path rust/identity/Cargo.toml
+#   cargo build --manifest-path rust/identity/Cargo.toml --release
+#   cargo build --manifest-path rust/identity/Cargo.toml --release \
+#       --target wasm32-unknown-unknown --no-default-features
+#
+# The default `index-io` feature pulls in std::fs for the native full-index
+# replay. The WASM target must be built without it: in the browser the host
+# owns reading and handing over the index text.
+[package]
+name = "cardscan-identity"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Exact-printing proof engine: CTC decoding, catalog index, footer reading and conservative printing proof."
+license = "SEE-REPO-LICENSE"
+publish = false
+
+[dependencies]
+
+[features]
+default = ["index-io"]
+index-io = []
+
+[lib]
+name = "cardscan_identity"
+path = "src/lib.rs"
+test = true
+doctest = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[profile.release]
+opt-level = 3
