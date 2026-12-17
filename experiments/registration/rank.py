@@ -231,6 +231,12 @@ def emblem(scene, reference, quad, position, inset=0):
     if not np.all((bounds >= 2) & (bounds < np.array(scene.shape[::-1]) - 2)):
         return (0.0, 0.0)
     region = cv.warpPerspective(scene, transform, (94, 100))
+    # Isolate the core before filtering so the border cannot supply texture.
+    # Faint artwork retains spatial structure; sensor noise on a cover does not.
+    core = region[40:60, 37:57].astype(np.float32)
+    signal = cv.GaussianBlur(core, (0, 0), 1.5).std()
+    if signal < max(0.5, 0.4 * core.std()):
+        return (0.0, 0.0)
     template = cv.resize(reference, size)[y - 12 : y + 88, x - 12 : x + 82]
 
     def detail(a):

@@ -65,3 +65,25 @@ class StampTest(unittest.TestCase):
             view = self.refs[k].copy()
             view[y + 8 : y + 68, x + 8 : x + 62] = 100
             self.assertIsNone(self.choose(view))
+
+    def test_random_noise_on_cover_does_not_prove_stamp_absence(self):
+        scene = cv.GaussianBlur(self.refs["11"], (0, 0), 1.8)
+        x, y = stamp_center(self.refs["11"], self.refs["11p"])
+        scene[y + 20 : y + 56, x + 17 : x + 53] = np.random.default_rng(86).integers(
+            70, 81, (36, 36), dtype=np.uint8
+        )
+        rows = rank(scene, self.refs, self.hits, self.panel)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["candidate"])
+
+    def test_flat_stamp_center_blocks_both_siblings(self):
+        for key, position in [
+            ("11s", (60, 460)),
+            ("11p", stamp_center(self.refs["11"], self.refs["11p"])),
+        ]:
+            x, y = position
+            for source in ("11", key):
+                with self.subTest(source=source, position=position):
+                    image = self.refs[source].copy()
+                    image[y + 20 : y + 56, x + 17 : x + 53] = 75
+                    self.assertIsNone(self.choose(image))
