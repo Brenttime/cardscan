@@ -267,6 +267,15 @@ def stamp_choice(scene, refs, quad, panel, rivals):
     return chosen or categories[None]
 
 
+def borrowed_support(hulls, outline):
+    # A displaced outline is not another card if all of its correspondences
+    # came from an existing face. Missing evidence must not hide a picker.
+    return bool(hulls) and all(
+        hull and all(cv.pointPolygonTest(outline, tuple(pt), True) >= -4 for pt in hull)
+        for hull in hulls
+    )
+
+
 def rank(scene, refs, hits, panel):
     groups = []
     for hit in hits:
@@ -277,8 +286,9 @@ def rank(scene, refs, hits, panel):
             (g for g in groups if np.linalg.norm(g[0] - center) < radius), None
         )
         if group is None:
-            group = (center, [], quad)
+            group = (center, [], quad, [])
             groups.append(group)
+        group[3].append(hit.get("support"))
         key = hit["key"]
         info = panel.get(key, {})
         frame = info.get("frame")
@@ -314,7 +324,7 @@ def rank(scene, refs, hits, panel):
             }
         )
     rows = []
-    for center, options, outline in groups:
+    for center, options, outline, hulls in groups:
         options.sort(key=lambda opt: -opt["score"])
         first = options[0]
         # Reject an unsupported alternate outline nested inside an already
@@ -322,9 +332,12 @@ def rank(scene, refs, hits, panel):
         if not first["score"] and any(
             other is not outline
             and any(o["score"] >= 0.89 for o in siblings)
-            and cv.intersectConvexConvex(outline, other)[0]
-            > 0.90 * cv.contourArea(outline)
-            for _, siblings, other in groups
+            and (
+                cv.intersectConvexConvex(outline, other)[0]
+                > 0.90 * cv.contourArea(outline)
+                or borrowed_support(hulls, other)
+            )
+            for _, siblings, other, _ in groups
         ):
             continue
         winner = None

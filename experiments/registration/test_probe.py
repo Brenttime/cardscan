@@ -5,7 +5,7 @@ import unittest
 import cv2 as cv
 import numpy as np
 from probe import register
-from rank import rank
+from rank import borrowed_support, rank
 
 
 class RepeatedCards(unittest.TestCase):
@@ -49,6 +49,26 @@ class RepeatedCards(unittest.TestCase):
                 covered = card.copy()
                 covered[y : y + h, x : x + w] = 0
                 self.assertIsNone(identify(covered))
+
+    def test_shared_support_requires_every_fit_inside(self):
+        outline = np.array([[0, 0], [400, 0], [400, 600], [0, 600]], dtype=np.float32)
+        interior = [[20, 40], [310, 120], [80, 550]]
+        independent = [[415, 75], [640, 100], [740, 380]]
+        self.assertTrue(borrowed_support([interior], outline))
+        for hulls in (
+            [],
+            [None],
+            [interior, None],
+            [interior, independent],
+            [interior + independent],
+        ):
+            self.assertFalse(borrowed_support(hulls, outline))
+
+    def test_each_duplicate_has_its_own_observed_support(self):
+        first, second = self.fit(self.first, self.second)
+        outline = np.array(first["quad"], dtype=np.float32)
+        self.assertTrue(borrowed_support([first["support"]], outline))
+        self.assertFalse(borrowed_support([second["support"]], outline))
 
     def test_single_and_local_ties(self):
         self.assertEqual(len(self.fit(self.first)), 1)

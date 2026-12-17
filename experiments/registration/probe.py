@@ -75,6 +75,9 @@ def fit_instances(target, matches, query):
         keep = mask.ravel() == 0
         hit = outline(mat, query[src[~keep]])
         if hit:
+            # Preserve where this fit actually found support, not just the
+            # much larger quadrilateral extrapolated from those matches.
+            hit["support"] = cv.convexHull(target[dst[~keep]]).reshape(-1, 2).tolist()
             yield hit
             # Peel this footprint, not the reference features: the same
             # feature can still support a different physical copy.
