@@ -3,6 +3,7 @@
 import argparse
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations, pairwise
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import numpy as np
 
 cv.setNumThreads(3)
 cv.setRNGSeed(17)
+from art_index import ArtIndex
 from rank import rank
 
 W, H = 360, 502
@@ -105,11 +107,34 @@ def outline(mat, inside):
     }
 
 
+def fit_batch(points, matcher, refs, selected, panel):
+    if len(points) < 8 or not selected:
+        return []
+    # Keep FLANN on the caller thread. Only independent geometric fits run
+    # concurrently, and their results retain panel order for ties.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [
+            (k, pool.submit(register, points, matcher.knnMatch(vectors, k=5), query))
+            for k, (query, vectors) in refs.items()
+            if k in selected
+        ]
+        return [
+            dict(key=k, title=panel[k]["name"], **hit)
+            for k, job in jobs
+            for hit in job.result()
+        ]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cache", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("frames", type=Path, nargs="+")
+    parser.add_argument(
+        "--indexed",
+        action="store_true",
+        help="Shortlist by artwork before full registration",
+    )
     args = parser.parse_args()
     panel = json.loads((args.cache / "panel.json").read_text())
     refs = {}
@@ -122,6 +147,7 @@ def main():
         images[k] = gray
         refs[k] = features(cv.resize(gray, (W, H), interpolation=cv.INTER_AREA), 600)
     print(len(refs), "references")
+    index = ArtIndex(refs, panel) if args.indexed else None
     results = []
     for path in args.frames:
         # A prior scene must not change the random search trees or RANSAC.
@@ -136,18 +162,36 @@ def main():
         points, desc = features(scaled, max(9000, scaled.size // 160))
         points /= 0.625
         matcher = cv.FlannBasedMatcher({"algorithm": 1, "trees": 2}, {"checks": 16})
-        hits = []
+        selected = index.select(desc) if index else set(refs)
         if len(points) >= 8:
             matcher.add([desc])
             matcher.train()
-            for k, (query, vectors) in refs.items():
-                for hit in register(points, matcher.knnMatch(vectors, k=5), query):
-                    hits.append(dict(key=k, title=panel[k]["name"], **hit))
+        hits = fit_batch(points, matcher, refs, selected, panel)
         hits.sort(key=lambda h: -h["inliers"])
         rows = rank(image, images, hits, panel)
+        fallback = False
+        if (
+            index
+            and len(selected) < len(panel)
+            and (not rows or any(r["candidate"] is None for r in rows))
+        ):
+            fallback = True
+            hits.extend(fit_batch(points, matcher, refs, set(refs) - selected, panel))
+            order = {k: i for i, k in enumerate(panel)}
+            hits.sort(key=lambda h: (-h["inliers"], order[h["key"]]))
+            rows = rank(image, images, hits, panel)
         ms = round(1000 * (time.perf_counter() - start))
         print(path.name, ms, [r["candidate"] for r in rows])
-        results.append({"frame": str(path), "ms": ms, "hits": hits, "rows": rows})
+        results.append(
+            {
+                "frame": str(path),
+                "ms": ms,
+                "shortlist": sorted(selected),
+                "fallback": fallback,
+                "hits": hits,
+                "rows": rows,
+            }
+        )
     args.output.write_text(json.dumps(results, indent=2))
 
 

@@ -1,0 +1,47 @@
+"""Shortlist titles using artwork only. Never choose a printing here."""
+
+from collections import Counter
+
+import cv2 as cv
+import numpy as np
+
+
+class ArtIndex:
+    def __init__(self, refs, panel):
+        self.keys = list(refs)
+        self.titles = [panel[k]["name"] for k in self.keys]
+        samples = []
+        owners = []
+        for i, (xy, descriptors) in enumerate(refs.values()):
+            x, y = xy.T
+            art = descriptors[(x > 20) & (x < 340) & (y > 50) & (y < 245)][:128]
+            samples.append(art)
+            owners.extend([i] * len(art))
+        self.owners = np.asarray(owners, dtype=np.int32)
+        self.tree = None
+        if owners:
+            cv.setRNGSeed(17)
+            self.samples = np.concatenate(samples)
+            self.tree = cv.flann_Index(self.samples, {"algorithm": 1, "trees": 3})
+
+    def select(self, descriptors):
+        if self.tree is None or not len(descriptors):
+            return set(self.keys)
+        neighbors, squared = self.tree.knnSearch(descriptors, 1, params={"checks": 24})
+        # A texture repeated many times in a scene gets only one vote per
+        # reference feature. Count the best printing separately from totals.
+        distinct = np.unique(neighbors[squared < 0.083])
+        counts = np.bincount(self.owners[distinct], minlength=len(self.keys))
+        totals = Counter()
+        for title, count in zip(self.titles, counts, strict=True):
+            totals[title] += int(count)
+        chosen = {
+            title
+            for title, count in zip(self.titles, counts, strict=True)
+            if count >= 4 or totals[title] >= 6
+        }
+        return {
+            k
+            for k, title in zip(self.keys, self.titles, strict=True)
+            if title in chosen
+        }
