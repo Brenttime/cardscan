@@ -7,6 +7,26 @@ size = (720, 1004)
 dest = np.array([[0, 0], [720, 0], [720, 1004], [0, 1004]], dtype=np.float32)
 
 
+def digit_edges(sample, ref, x, y):
+    """Require vertical stroke agreement at the already chosen footer offset."""
+
+    def strokes(image):
+        return cv.Sobel(cv.GaussianBlur(image, (3, 3), 0.75), cv.CV_32F, 1, 0)
+
+    observed = strokes(sample)[y + 35 : y + 54, x + 29 : x + 106]
+    expected = strokes(ref)[49:68, 43:120]
+    # Cover both the left-aligned fraction and right-aligned rarity layout.
+    # A strong common denominator must not compensate for missing strokes.
+    for region in (slice(0, 33), slice(24, 77)):
+        a, b = observed[:, region], expected[:, region]
+        if (
+            min(a.std(), b.std()) < 1
+            or cv.matchTemplate(a, b, cv.TM_CCOEFF_NORMED)[0, 0] < 0.6
+        ):
+            return False
+    return True
+
+
 def compare(scene, reference, quad):
     transform = cv.getPerspectiveTransform(np.array(quad, dtype=np.float32), dest)
     transform[1] -= 880 * transform[2]
@@ -60,7 +80,11 @@ def compare(scene, reference, quad):
                 a = score(ref, 54, 49, 68, 19)
                 b = score(ref, 35, 68, 79, 19)
                 _, quality, _, (x, y) = cv.minMaxLoc((a + b) * 0.5)
-                if quality > best and min(a[y, x], b[y, x]) > 0.85:
+                if (
+                    quality > best
+                    and min(a[y, x], b[y, x]) > 0.85
+                    and digit_edges(sample, ref, x, y)
+                ):
                     best, num, code = quality, float(a[y, x]), float(b[y, x])
     # Promo emblem area near the bottom-right of the illustration.
     M = cv.getPerspectiveTransform(np.array(quad, dtype=np.float32), dest * 0.5)

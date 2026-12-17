@@ -5,7 +5,25 @@ import unittest
 import cv2 as cv
 import numpy as np
 from probe import register
-from rank import borrowed_support, rank
+from rank import borrowed_support, digit_edges, rank
+
+
+class MotionDigits(unittest.TestCase):
+    def test_common_suffix_cannot_mask_bad_leading_strokes(self):
+        ref = np.zeros((124, 230), np.uint8)
+        cv.putText(
+            ref, "165/303", (43, 65), cv.FONT_HERSHEY_SIMPLEX, 0.52, 220, 1, cv.LINE_AA
+        )
+        for dx, dy in [(0, 0), (5, -4), (-6, 7)]:
+            sample = cv.warpAffine(
+                ref, np.float32([[1, 0, dx], [0, 1, dy]]), (230, 124)
+            )
+            self.assertTrue(digit_edges(sample, ref, 14 + dx, 14 + dy))
+            for left, right in [(43, 76), (67, 120)]:
+                altered = ref.copy()
+                altered[48:69, left:right] = 255 - altered[48:69, left:right]
+                self.assertFalse(digit_edges(sample, altered, 14 + dx, 14 + dy))
+        self.assertFalse(digit_edges(np.zeros_like(ref), ref, 14, 14))
 
 
 class RepeatedCards(unittest.TestCase):
