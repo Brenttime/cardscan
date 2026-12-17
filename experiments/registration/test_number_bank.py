@@ -2,11 +2,34 @@ import unittest
 
 import cv2 as cv
 import numpy as np
-from number_bank import NumberBank
+from number_bank import NumberBank, inconsistent_digits
 from rank import dest
 
 
 class NumberBankTest(unittest.TestCase):
+    def test_code_anchored_veto_requires_no_other_references(self):
+        image = np.zeros((1004, 720), np.uint8)
+        for line, y in [("123/303", 944), ("SET EN", 964)]:
+            cv.putText(
+                image, line, (44, y), cv.FONT_HERSHEY_SIMPLEX, 0.55, 235, 1, cv.LINE_AA
+            )
+        observed = cv.GaussianBlur(image, (0, 0), 1.8)
+        altered = image.copy()
+        altered[925:948, 32:130] = 0
+        cv.putText(
+            altered,
+            "908/303",
+            (44, 944),
+            cv.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            235,
+            1,
+            cv.LINE_AA,
+        )
+        self.assertFalse(inconsistent_digits(observed, dest, image))
+        self.assertTrue(inconsistent_digits(observed, dest, altered))
+        self.assertFalse(inconsistent_digits(np.zeros_like(image), dest, altered))
+
     def test_veto_only_different_strong_number_in_same_set(self):
         panel = {
             k: {"set": s, "num": n, "frame": "2015"}

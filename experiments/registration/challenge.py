@@ -6,7 +6,7 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
-from number_bank import NumberBank
+from number_bank import NumberBank, inconsistent_digits
 from rank import compare, size
 
 
@@ -28,6 +28,8 @@ def probe(cache, run, frames):
         hit = scene["hits"][0]
         key = hit["key"]
         base = panel[key]
+        if base.get("frame") != "2015":
+            raise ValueError(f"Unsupported modern footer challenge: {key}")
         reference = image(base)
         quad = np.asarray(hit["quad"], dtype=np.float32)
 
@@ -37,6 +39,7 @@ def probe(cache, run, frames):
 
         scores = numbers.scores(obs, quad, key)
         missing = {k: v for k, v in scores.items() if panel[k]["num"] != base["num"]}
+        previous = previous_missing = 0
         trials = accepted = raw = absent = 0
         for donor, other in panel.items():
             if (
@@ -50,6 +53,10 @@ def probe(cache, run, frames):
             trials += 1
             if clears(altered):
                 raw += 1
+                previous += int(not numbers.contradicts(scores, donor))
+                previous_missing += int(not numbers.contradicts(missing, donor))
+                if inconsistent_digits(obs, quad, altered):
+                    continue
                 accepted += int(not numbers.contradicts(scores, donor))
                 absent += int(not numbers.contradicts(missing, donor))
         print(
@@ -58,7 +65,10 @@ def probe(cache, run, frames):
                     "frame": i,
                     "key": key,
                     "original": clears(reference)
-                    and not numbers.contradicts(scores, key),
+                    and not numbers.contradicts(scores, key)
+                    and not inconsistent_digits(obs, quad, reference),
+                    "previous": previous,
+                    "previous_missing": previous_missing,
                     "before_veto": raw,
                     "without_original": absent,
                     "swaps": trials,

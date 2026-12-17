@@ -14,6 +14,42 @@ def gradient(image):
     return cv.Sobel(cv.GaussianBlur(image, (3, 3), 0.7), cv.CV_32F, 1, 0)
 
 
+def inconsistent_digits(obs, quad, reference):
+    """Veto only: fit blur and translation on the independent set-code row."""
+    dst = np.array([[0, -880], [720, -880], [720, 124], [0, 124]], dtype=np.float32)
+    mat = cv.getPerspectiveTransform(np.asarray(quad, dtype=np.float32), dst)
+    crop = cv.warpPerspective(obs, mat, (170, 124), flags=cv.INTER_CUBIC)
+    base = cv.resize(reference, (720, 1004))[880:, :170]
+    observed = gradient(crop)
+    best = number = left = right = 0.0
+    for sigma in (1.0, 1.8, 2.6, 3.2):
+        expected = gradient(cv.GaussianBlur(base, (0, 0), sigma))
+        patch = expected[68:87, 37:129]
+        if patch.std() < 1:
+            continue
+        corr = cv.matchTemplate(observed[54:101, 23:143], patch, cv.TM_CCOEFF_NORMED)
+        _, quality, _, (x, y) = cv.minMaxLoc(corr)
+        if quality > best:
+            best = quality
+            # Allow two pixels of local drift but never refit blur on the digits.
+            window = observed[y + 33 : y + 56, x + 27 : x + 108]
+            number = cv.matchTemplate(
+                window, expected[49:68, 43:120], cv.TM_CCOEFF_NORMED
+            ).max()
+            # A common denominator or rarity letter can dominate the full row.
+            # Check each layout's digit region only when the anchor is strong.
+            left = cv.matchTemplate(
+                window[:, :43], expected[49:68, 43:82], cv.TM_CCOEFF_NORMED
+            ).max()
+            right = cv.matchTemplate(
+                window[:, 23:], expected[49:68, 66:120], cv.TM_CCOEFF_NORMED
+            ).max()
+    return bool(
+        (best > 0.78 and best - number > 0.12)
+        or (best > 0.85 and best - min(left, right) > 0.15)
+    )
+
+
 class NumberBank:
     def __init__(self, refs, panel):
         self.panel = panel

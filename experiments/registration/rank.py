@@ -2,7 +2,7 @@
 
 import cv2 as cv
 import numpy as np
-from number_bank import NumberBank
+from number_bank import NumberBank, inconsistent_digits
 
 size = (720, 1004)
 dest = np.array([[0, 0], [720, 0], [720, 1004], [0, 1004]], dtype=np.float32)
@@ -420,6 +420,12 @@ def rank(scene, refs, hits, panel, numbers=None):
                 winner = a
         if winner and (
             winner["score"] < 0.89 or min(winner["number"], winner["code"]) < 0.85
+        ):
+            winner = None
+        if (
+            winner
+            and panel.get(winner["key"], {}).get("frame") == "2015"
+            and inconsistent_digits(scene, outline, refs[winner["key"]])
         ):
             winner = None
         if winner and numbers.contradicts(
