@@ -22,6 +22,8 @@ def compare(scene, reference, quad):
     def score(ref, x, y, w, h):
         patch = ref[y : y + h, x : x + w]
         window = sample[y - 14 : y + h + 14, x - 14 : x + w + 14]
+        if patch.std() < 3:
+            return np.zeros((29, 29), np.float32)
         m = cv.matchTemplate(window, patch, cv.TM_CCOEFF_NORMED)
         return m
 
@@ -61,6 +63,77 @@ def compare(scene, reference, quad):
     return round(similarity, 3), round(best, 3), round(num, 3), round(code, 3)
 
 
+def face_agrees(scene, reference, quad):
+    # Repeated borders and rules text alone can fit a plausible homography.
+    transform = cv.getPerspectiveTransform(quad, dest * 0.25)
+    view = cv.warpPerspective(scene, transform, (180, 251))
+    ref = cv.GaussianBlur(
+        cv.resize(reference, (180, 251), interpolation=cv.INTER_AREA), (3, 3), 0.7
+    )
+
+    def correlation(x, y, w, h):
+        patch = ref[y : y + h, x : x + w]
+        if patch.std() < 3:
+            return 0
+        return cv.matchTemplate(
+            view[y - 4 : y + h + 4, x - 4 : x + w + 4], patch, cv.TM_CCOEFF_NORMED
+        ).max()
+
+    return correlation(21, 39, 135, 64) > 0.55 and correlation(15, 12, 105, 16) > 0.4
+
+
+def retro(scene, reference, quad):
+    transform = cv.getPerspectiveTransform(quad, dest)
+    transform[0] -= 180 * transform[2]
+    transform[1] -= 880 * transform[2]
+    # Never extrapolate either region outside the camera image.
+    bounds = cv.perspectiveTransform(
+        np.array([[[26, 39], [338, 39], [338, 90], [26, 90]]], dtype=np.float32),
+        np.linalg.inv(transform),
+    )[0]
+    if not np.all((bounds >= 2) & (bounds < np.array(scene.shape[::-1]) - 2)):
+        return (0, 0, 0, 0)
+    sample = cv.warpPerspective(scene, transform, (360, 110), flags=cv.INTER_CUBIC)
+    base = cv.resize(reference, size, interpolation=cv.INTER_AREA)[880:990, 180:540]
+
+    def high(img):
+        img = img.astype(np.float32)
+        return img - cv.GaussianBlur(img, (0, 0), 4)
+
+    sample = high(sample)
+
+    def response(sigma, dx, dy):
+        ref = cv.GaussianBlur(base, (0, 0), sigma)
+        ref = cv.warpAffine(
+            ref, np.array([[1, 0, dx], [0, 1, dy]], dtype=np.float32), (360, 110)
+        )
+        ref = high(ref)
+
+        def score(x, y, w, h):
+            if ref[y : y + h, x : x + w].std() < 3:
+                return np.zeros((31, 31), np.float32)
+            return cv.matchTemplate(
+                sample[y - 15 : y + h + 15, x - 15 : x + w + 15],
+                ref[y : y + h, x : x + w],
+                cv.TM_CCOEFF_NORMED,
+            )
+
+        number = score(289, 55, 33, 19)
+        imprint = score(42, 55, 239, 19)
+        _, best, _, (x, y) = cv.minMaxLoc((number + imprint) * 0.5)
+        return best, float(number[y, x]), float(imprint[y, x])
+
+    return (
+        0,
+        *max(
+            response(s, z, a)
+            for s in (0.9, 1.3, 1.8)
+            for z in (0, 0.5)
+            for a in (0, 0.5)
+        ),
+    )
+
+
 def rank(scene, refs, hits, panel):
     groups = []
     for hit in hits:
@@ -74,11 +147,27 @@ def rank(scene, refs, hits, panel):
             group = (center, [], quad)
             groups.append(group)
         key = hit["key"]
-        stamp, total, num, code = compare(scene, refs[key], quad)
+        info = panel.get(key, {})
+        frame = info.get("frame")
+        if frame == "1997":
+            # Modern retro frames print a centered copyright and number,
+            # not the set code. This is a ranking signal only.
+            scorer = retro
+        else:
+            scorer = compare
+
+        def measure(outline, frame=frame, key=key, scorer=scorer):
+            if frame not in (None, "1997", "2015") or not face_agrees(
+                scene, refs[key], outline
+            ):
+                return (0, 0, 0, 0)
+            return scorer(scene, refs[key], outline)
+
+        stamp, total, num, code = measure(quad)
         # The most supported outline can also localize the footer of a rarer
         # variant. Transfer geometry only, never the other printing's score.
         if group[2] is not quad:
-            other = compare(scene, refs[key], group[2])
+            other = measure(group[2])
             if other[1] > total:
                 stamp, total, num, code = other
         group[1].append(

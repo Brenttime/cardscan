@@ -23,6 +23,33 @@ class RepeatedCards(unittest.TestCase):
         candidates = cv.BFMatcher().knnMatch(vectors, desc, k=5)
         return register(np.vstack(copies).astype(np.float32), candidates, self.query)
 
+    def test_retro_requires_number_imprint_and_face(self):
+        rng = np.random.default_rng(33)
+        ref = cv.resize(rng.integers(256, size=(251, 180), dtype=np.uint8), (720, 1004))
+        card = cv.GaussianBlur(ref, (0, 0), 1.3)
+        hit = {
+            "key": "retro",
+            "title": "Example",
+            "quad": [[0, 0], [720, 0], [720, 1004], [0, 1004]],
+        }
+
+        def identify(scene):
+            return rank(scene, {"retro": ref}, [hit], {"retro": {"frame": "1997"}})[0][
+                "candidate"
+            ]
+
+        self.assertEqual(identify(card), "retro")
+        for y, x, h, w in [
+            (928, 463, 35, 50),
+            (928, 215, 35, 248),
+            (145, 65, 285, 590),
+            (32, 42, 95, 500),
+        ]:
+            with self.subTest(x=x, y=y):
+                covered = card.copy()
+                covered[y : y + h, x : x + w] = 0
+                self.assertIsNone(identify(covered))
+
     def test_single_and_local_ties(self):
         self.assertEqual(len(self.fit(self.first)), 1)
         self.assertEqual(self.fit(self.first, self.first + 2), [])
