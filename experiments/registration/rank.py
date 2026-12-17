@@ -103,6 +103,32 @@ def compare(scene, reference, quad):
     return round(similarity, 3), round(best, 3), round(num, 3), round(code, 3)
 
 
+def art_consensus(view, ref):
+    # Suppress broad illumination gradients and compare disjoint art tiles.
+    def detail(image):
+        gray = image.astype(np.float32)
+        return gray - cv.GaussianBlur(gray, (0, 0), 3)
+
+    obs = detail(view)
+    expected = detail(ref)
+    results = []
+    for y in (33, 60, 87):
+        for x in (21, 66, 111):
+            patch = expected[y : y + 25, x : x + 43]
+            window = obs[y - 4 : y + 29, x - 4 : x + 47]
+            if min(window.std(), patch.std()) < 3:
+                continue
+            _, score, _, offset = cv.minMaxLoc(
+                cv.matchTemplate(window, patch, cv.TM_CCOEFF_NORMED)
+            )
+            if score > 0.65:
+                results.append((x, y, *offset))
+    return any(
+        sum(max(abs(u - a), abs(v - b)) <= 1 for _, _, u, v in results) >= 5
+        for _, _, a, b in results
+    )
+
+
 def face_agrees(scene, reference, quad):
     # Repeated borders and rules text alone can fit a plausible homography.
     transform = cv.getPerspectiveTransform(quad, dest * 0.25)
@@ -119,7 +145,15 @@ def face_agrees(scene, reference, quad):
             view[y - 4 : y + h + 4, x - 4 : x + w + 4], patch, cv.TM_CCOEFF_NORMED
         ).max()
 
-    return correlation(21, 39, 135, 64) > 0.55 and correlation(15, 12, 105, 16) > 0.4
+    # Never use artwork alone in place of the title.
+    title = correlation(15, 12, 105, 16)
+    if title <= 0.4:
+        return False
+    overall = correlation(21, 39, 135, 64)
+    # Midrange global similarity can come from shared lighting alone.
+    return overall > 0.80 or (
+        (overall > 0.55 or title > 0.70) and art_consensus(view, ref)
+    )
 
 
 def retro(scene, reference, quad):

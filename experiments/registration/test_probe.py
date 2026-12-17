@@ -5,7 +5,23 @@ import unittest
 import cv2 as cv
 import numpy as np
 from probe import register
-from rank import borrowed_support, digit_edges, rank
+from rank import art_consensus, borrowed_support, digit_edges, face_agrees, rank
+
+
+class GlareTest(unittest.TestCase):
+    def test_partial_glare_needs_both_title_and_consistent_art(self):
+        rng = np.random.default_rng(131)
+        ref = rng.integers(45, 170, (251, 180), dtype=np.uint8)
+        quad = np.array([[0, 0], [180, 0], [180, 251], [0, 251]], dtype=np.float32)
+        obs = cv.GaussianBlur(ref, (3, 3), 0.7)
+        obs[31:116, 12:64] = 255
+        self.assertTrue(face_agrees(obs, ref, quad))
+        covered = obs.copy()
+        covered[:31] = 128
+        self.assertFalse(face_agrees(covered, ref, quad))
+        obs[31:116] = rng.integers(45, 170, (85, 180), dtype=np.uint8)
+        self.assertFalse(face_agrees(obs, ref, quad))
+        self.assertFalse(art_consensus(np.full_like(ref, 127), ref))
 
 
 class MotionDigits(unittest.TestCase):
