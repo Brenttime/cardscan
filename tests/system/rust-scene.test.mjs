@@ -645,8 +645,11 @@ test('one pass examines every region the scheduler puts forward', async () => {
   const out = await scene.scan(frameOf(600, 200), true);
   // All three cards were planned, sampled and proved in one pass: the old
   // scheduler stopped after the first region and left the others unattempted.
-  assert.equal(calls.plan.length, 3);
-  assert.deepEqual(calls.sample, [6, 6, 6]);
+  // R5: the pass asks the engine once for the whole scene instead of once per
+  // card. Every region is still in that one request, under its own key.
+  assert.equal(calls.plan.length, 1, 'one plan call for the whole pass');
+  assert.deepEqual(calls.plan[0].map((r) => r.regionId), [1, 2, 3], 'every region is in that call');
+  assert.deepEqual(calls.sample, [18], 'one sample call for the whole pass');
   assert.equal(calls.resolve.length, 3);
   assert.equal(out.results.length, 3);
   assert.deepEqual(out.results.map((r) => r.number).sort(), [1, 2, 3]);
@@ -861,7 +864,8 @@ test('every region is sampled from the geometry its own layout reads', async () 
   const { scene, calls } = sceneOfKinds(['inset', 'paper', 'standard']);
   const out = await scene.scan(frameOf(600, 200), true);
   assert.equal(out.ok, true);
-  assert.equal(calls.plan.length, 3, 'one plan per region');
+  assert.equal(calls.plan.length, 1, 'one plan call for the whole pass');
+  assert.deepEqual(calls.plan[0].map((r) => r.regionId), [1, 2, 3], 'all three regions are in it');
   const jobs = out.timings.engine.jobs;
   assert.deepEqual(jobs.map((job) => job.layout), ['inset', 'paper', 'standard']);
 
@@ -872,7 +876,7 @@ test('every region is sampled from the geometry its own layout reads', async () 
   assert.deepEqual(inset.quads.title, [[10, 10], [110, 10], [110, 160], [10, 160]]);
   assert.deepEqual(inset.quads.card, [[4, 4], [116, 4], [116, 166], [4, 166]]);
   assert.deepEqual(
-    calls.sample[0].map((r) => [r.treatment, r.quad]),
+    calls.sample[0].slice(0, 6).map((r) => [r.treatment, r.quad]),
     [
       ['title', REGION.corners],
       ['title', REGION.corners],

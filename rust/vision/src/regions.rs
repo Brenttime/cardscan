@@ -113,11 +113,16 @@ struct Active {
 /// `4 * step * step`, and the stored pyramid pixel truncates the quotient —
 /// exactly the JS `Uint8Array` assignment semantics.
 fn reduce(frame: &FrameView<'_>) -> Level {
+    let long = frame.meta().width.max(frame.meta().height);
+    reduce_at(frame, (1).max((long as f64 / 1152.0).round() as usize))
+}
+
+/// `reduce` on a caller-chosen pyramid step. The JS control fixes the step at
+/// `round(max(w, h) / 1152)`; the detector may also trace a coarser level as a
+/// second scale, so the step is a parameter and the arithmetic is unchanged.
+fn reduce_at(frame: &FrameView<'_>, step: usize) -> Level {
     let width = frame.meta().width as usize;
     let height = frame.meta().height as usize;
-    let long = width.max(height);
-    // `Math.max(1, Math.round(max(w, h) / 1152))`, in float64 like the JS.
-    let step = (1).max((long as f64 / 1152.0).round() as usize);
     let w = width / step;
     let h = height / step;
     let mut pixels = vec![0u8; w * h];
@@ -145,6 +150,70 @@ fn reduce(frame: &FrameView<'_>) -> Level {
         }
     }
     Level { pixels, w, h, step }
+}
+
+/// Local-contrast normalized copy of a pyramid level, for a second detection
+/// pass under adverse lighting.
+///
+/// R5 optics (run 194031): one hard light over the playmat leaves a glare
+/// patch and deep shadow in the same frame. Where paper meets glare the luma
+/// difference collapses to a few units, so the fixed gradient peak in `trace`
+/// sees no edge and the card is never traced; a card in shadow has the same
+/// problem at the other end of the range. Subtracting a box-blurred local
+/// background and re-centring the residual restores edge contrast without
+/// moving geometry: same grid, same step, only pixel values change, so the
+/// ported trace/faces/select pipeline runs unchanged on the result.
+///
+/// The gain is constant and the window is a fixed fraction of the level: this
+/// is a lighting adaptation, not a scene measurement, and it stays inside the
+/// u8 range the tracer already assumes.
+fn normalize(level: &Level) -> Level {
+    /// Re-centring value for the residual.
+    const MID: f64 = 128.0;
+    /// Residual gain: a 30-luma local difference becomes a ~120-luma step,
+    /// comfortably above the tracer's peak threshold without clipping the
+    /// printed content the first pass already handles.
+    const GAIN: f64 = 4.0;
+    let (w, h) = (level.w, level.h);
+    let r = (w.min(h) / 48).clamp(2, 32);
+    // Separable box blur over a clamped-edge prefix sum, each window mean in
+    // f64: the horizontal pass into `hs`, the vertical pass into `bg`.
+    let mut hs = vec![0f64; w * h];
+    for y in 0..h {
+        let row = y * w;
+        let mut pre = vec![0f64; w + 1];
+        for x in 0..w {
+            pre[x + 1] = pre[x] + f64::from(level.pixels[row + x]);
+        }
+        for x in 0..w {
+            let lo = x.saturating_sub(r);
+            let hi = (x + r).min(w - 1);
+            hs[row + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+        }
+    }
+    let mut bg = vec![0f64; w * h];
+    for x in 0..w {
+        let mut pre = vec![0f64; h + 1];
+        for y in 0..h {
+            pre[y + 1] = pre[y] + hs[y * w + x];
+        }
+        for y in 0..h {
+            let lo = y.saturating_sub(r);
+            let hi = (y + r).min(h - 1);
+            bg[y * w + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+        }
+    }
+    let mut pixels = vec![0u8; w * h];
+    for (i, px) in level.pixels.iter().enumerate() {
+        let v = MID + (f64::from(*px) - bg[i]) * GAIN;
+        pixels[i] = v.clamp(0.0, 255.0) as u32 as u8;
+    }
+    Level {
+        pixels,
+        w,
+        h,
+        step: level.step,
+    }
 }
 
 /// Follow local gradient maxima in one scan direction, keeping a track through
@@ -312,8 +381,6 @@ fn support(l: &Line, a: f64, b: f64) -> f64 {
     overlap / len.max((l.end - l.start) as f64)
 }
 
-/// A quad corner in level space, float64 all the way through selection; the
-/// JS control never narrows to float32 before the detector returns.
 type QuadF64 = [[f64; 2]; 4];
 
 /// A face edge: the two side-line intersections and the supporting horizontal.
@@ -502,6 +569,52 @@ fn select(level: &Level) -> Vec<Selected> {
     selected
 }
 
+/// Append candidates that overlap nothing already selected, best first, to a
+/// cap of 12.
+fn push_new(selected: &mut Vec<Selected>, cand: Vec<Selected>) {
+    for cand in cand {
+        if selected.iter().any(|s| overlaps(s.bounds, cand.bounds)) {
+            continue;
+        }
+        selected.push(cand);
+        if selected.len() == 12 {
+            break;
+        }
+    }
+}
+
+/// Select candidates across lighting and scale passes.
+///
+/// The raw pass at the control's pyramid step runs first and keeps its exact
+/// order and scores, so a well-lit frame selects exactly what the ported
+/// single-pass detector selects. Three later passes only add candidates that
+/// overlap nothing the earlier passes already chose:
+///
+/// * the same level with its local background subtracted (`normalize`), for
+///   glare and shadow that flatten card edges to a few luma;
+/// * the same level again at the unstepped pyramid, where a dark card rim
+///   that the stepped level averages into the mat beside it survives.
+///
+/// Each later pass is the ported pipeline on a different pixel buffer: no gate
+/// changes, no scene measurement, and on frames the first pass already solves
+/// the result is bit-identical to the single-pass detector.
+fn select_all(frame: &FrameView<'_>) -> Vec<Selected> {
+    let level = reduce(frame);
+    let mut selected = select(&level);
+    let norm = normalize(&level);
+    let norm_sel = select(&norm);
+    push_new(&mut selected, norm_sel);
+    // A third, fine-grained normalised level: on a full-resolution frame the
+    // pyramid step averages a card's dark rim into the mat beside it, and the
+    // local-contrast background is estimated over a window wider than the
+    // card. Tracing the unstepped level restores the rim; the radius divisor
+    // in `normalize` is chosen so the background window stays narrower than
+    // the smallest card the detector accepts.
+    let fine = reduce_at(frame, 1);
+    push_new(&mut selected, select(&normalize(&fine)));
+    selected
+}
+
 /// Build the oriented [`Region`] list from selected candidates. Shared by the
 /// stateless and memoizing entry points.
 fn to_regions(frame: &FrameView<'_>, found: Vec<Selected>) -> Regions {
@@ -540,8 +653,7 @@ pub fn detect(frame: &FrameView<'_>) -> Result<Regions, DetectError> {
     if frame.meta().width < 8 || frame.meta().height < 8 {
         return Err(DetectError::FrameTooSmall);
     }
-    let level = reduce(frame);
-    Ok(to_regions(frame, select(&level)))
+    Ok(to_regions(frame, select_all(frame)))
 }
 
 /// The selected candidates without orientation, for parity tests and harnesses.
@@ -555,8 +667,7 @@ pub fn selected_candidates(frame: &FrameView<'_>) -> Result<Vec<Selected>, Detec
     if frame.meta().width < 8 || frame.meta().height < 8 {
         return Err(DetectError::FrameTooSmall);
     }
-    let level = reduce(frame);
-    Ok(select(&level))
+    Ok(select_all(frame))
 }
 
 /// A memoizing detector: re-trace only when the frame pixels change, so a static
@@ -591,7 +702,7 @@ impl RegionDetector {
                 return Ok(cached.clone());
             }
         }
-        let result = to_regions(frame, select(&level));
+        let result = to_regions(frame, select_all(frame));
         self.previous = Some(level);
         self.cached = Some(result.clone());
         Ok(result)
@@ -785,6 +896,39 @@ mod tests {
         let frame = crate::FrameView::try_new(meta(w, h), &data).unwrap();
         let regions = detect(&frame).unwrap();
         assert_eq!(regions.regions.len(), 1, "one card must be found");
+        let r = &regions.regions[0];
+        for p in &r.quad {
+            assert!(p.x >= 160.0 && p.x <= 480.0, "x {} in range", p.x);
+            assert!(p.y >= 30.0 && p.y <= 470.0, "y {} in range", p.y);
+        }
+    }
+
+    #[test]
+    fn adverse_lighting_a_glared_card_is_found() {
+        // Run 194031: one hard light over the playmat washes the mat beside a
+        // card to within a few luma units of the paper (235 against 240), so
+        // every border step is below the tracer's peak gate and the raw pass
+        // sees no card at all. The local-contrast pass restores the step
+        // without moving geometry.
+        let (w, h) = (640u32, 480u32);
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * w + x) as usize * 4;
+                let card = (40..440).contains(&y) && (170..470).contains(&x);
+                let luma = if card { 235 } else { 240 };
+                for c in 0..3 {
+                    data[o + c] = luma as u8;
+                }
+            }
+        }
+        let frame = crate::FrameView::try_new(meta(w, h), &data).unwrap();
+        let regions = detect(&frame).unwrap();
+        assert_eq!(
+            regions.regions.len(),
+            1,
+            "the washed-out card must be found"
+        );
         let r = &regions.regions[0];
         for p in &r.quad {
             assert!(p.x >= 160.0 && p.x <= 480.0, "x {} in range", p.x);

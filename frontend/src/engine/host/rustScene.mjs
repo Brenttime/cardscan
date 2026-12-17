@@ -57,6 +57,9 @@ export const PASS_BOUND = Object.freeze({
   maxStrips: 24,
 });
 
+/** The narrowest tensor width the recognizer is given, px. */
+const REC_MIN_WIDTH = 320;
+
 /**
  * The control's own footer roles, in the order `scanlab/regionRead.mjs` samples
  * a CARD FACE's footer: the first two bands are the collector-number column and
@@ -411,7 +414,8 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       const { track } = job;
       let reason = null;
       if (selected.length >= limits.maxJobs) reason = `the pass examined its ${limits.maxJobs}-region bound`;
-      else if (auto && track.due > start) reason = 'the region is resting until its next read';
+      else if (auto && track.due > start)
+        reason = `the region is resting until its next read (${Math.round(track.due - start)} ms from now)`;
       else if (clock.now() - start >= limits.deadlineMs) reason = 'the pass budget ran out';
       if (reason) {
         trace.pass.skipped += 1;
@@ -422,12 +426,15 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     }
 
     /**
-     * Orient, plan, sample and copy one region's strips.
+     * Fit one region's orientation and issue its outstanding-request key.
      *
-     * Never throws and never aborts the pass: an engine refusal becomes
-     * `entry.error`, and the regions beside it are still read.
+     * Never throws and never aborts the pass: a geometry failure becomes
+     * `entry.error`, and the regions beside it are still read. Orientation is
+     * fitted ONCE per examination, and the same fit feeds the plan, the strips,
+     * the preview and the trace. Fitting it a second time would let a read and
+     * its evidence come from two geometries.
      */
-    async function prepare(job) {
+    function fitRegion(job) {
       const { region, track } = job;
       const opposite = !!track.opposite;
       const entry = {
@@ -445,14 +452,11 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       };
       const t = clock.now();
       try {
-        // Orientation is fitted ONCE per examination, and the same fit feeds
-        // the plan, the strips, the preview and the trace. Fitting it a second
-        // time would let a read and its evidence come from two geometries.
         const oriented = fit(frame, { quad: region.corners, rotated: region.rotationCW !== 0 }, opposite);
         entry.oriented = oriented;
         entry.layout = oriented.stack ? 'stack' : oriented.inset ? 'inset' : oriented.paper ? 'paper' : 'standard';
         entry.rotation = oriented.rotation;
-        const key = {
+        entry.key = {
           epoch,
           frameId,
           regionId: region.regionId,
@@ -460,7 +464,6 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           generation: region.generation,
           attempt: entry.attempt,
         };
-        entry.key = key;
         trace.keys.issued += 1;
 
         // The control reads TWO geometries of one region (`regionRead.mjs`
@@ -469,24 +472,55 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         // put back. Sampling every band from a single quad lands the footer
         // bands inside the text box, which is how rules text gets read as a
         // footer line.
-        const titleQuad = quadOf(oriented.inset || oriented.quad);
-        const cardQuad = quadOf(oriented.quad);
-        entry.quads = { title: quadCorners(titleQuad), card: quadCorners(cardQuad) };
+        entry.titleQuad = quadOf(oriented.inset || oriented.quad);
+        entry.cardQuad = quadOf(oriented.quad);
+        entry.quads = { title: quadCorners(entry.titleQuad), card: quadCorners(entry.cardQuad) };
+      } catch (err) {
+        entry.error = `rust prepare failed: ${String(err?.message ?? err)}`;
+      }
+      entry.ms = Math.round(clock.now() - t);
+      return entry;
+    }
 
-        // 2a. Plan: B's bands for the fitted layout, bound to the key. The
-        //     region's own card quad is what the plan is handed; each band's
-        //     source quad is assigned below, per treatment.
+    /**
+     * Tag every band B asked for with the source quad the control samples it
+     * from, and the control's own role for that band. The engine's role is what
+     * the evidence is tagged with; the control's is reported beside it and
+     * never replaces it.
+     *
+     * @param {object} entry - the fitted region the bands belong to.
+     * @param {object[]} requests - the plan's own bands for that region.
+     * @returns {object[]} the same bands, each carrying `quad` and `controlRole`.
+     */
+    function bandsOf(entry, requests) {
+      let footerIndex = 0;
+      return requests.map((request) => {
+        const footer = request.treatment !== 'title';
+        const role = controlRoleOf(entry.layout, request.treatment, footerIndex);
+        if (footer) footerIndex += 1;
+        return { ...request, quad: footer ? entry.cardQuad : entry.titleQuad, controlRole: role };
+      });
+    }
+
+    /**
+     * Ask the engine for one region's bands on its own, after a batch the
+     * engine refused. Records the refusal on that region alone.
+     *
+     * @param {object} entry - the fitted region.
+     */
+    async function planOne(entry) {
+      try {
         const planned = await timed('plan', () =>
           Promise.resolve(
             bridge.identityPlan(
               [
                 {
-                  regionId: key.regionId,
-                  trackId: key.trackId,
-                  generation: key.generation,
-                  attempt: key.attempt,
+                  regionId: entry.key.regionId,
+                  trackId: entry.key.trackId,
+                  generation: entry.key.generation,
+                  attempt: entry.key.attempt,
                   layout: entry.layout,
-                  quad: cardQuad,
+                  quad: entry.cardQuad,
                 },
               ],
               epoch,
@@ -494,56 +528,188 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             ),
           ),
         );
-        if (!planned.ok) throw new EngineRefusal(fail('plan', planned).error);
-        const planRegion = planned.value.regions[0];
-        if (!sameKey(planRegion.key, key)) {
-          trace.keys.mismatch += 1;
-          throw new EngineRefusal('engine key mismatch: plan');
+        if (!planned.ok) {
+          entry.error = fail('plan', planned).error;
+          return;
         }
+        const planRegion = (planned.value.regions || [])[0];
+        if (!planRegion) {
+          entry.error = 'the plan answered no region for these bands';
+          return;
+        }
+        if (!sameKey(planRegion.key, entry.key)) {
+          trace.keys.mismatch += 1;
+          entry.error = 'engine key mismatch: plan';
+          return;
+        }
+        entry.requests = bandsOf(entry, planRegion.requests);
+        entry.planned = entry.requests.length;
+      } catch (err) {
+        entry.error =
+          err instanceof EngineRefusal ? err.message : `rust prepare failed: ${String(err?.message ?? err)}`;
+      }
+    }
 
-        // The plan's own bands, each now carrying the source quad the control
-        // would sample it from, and the control's own role for it. The engine's
-        // role is what the evidence is tagged with; the control's is reported
-        // beside it and never replaces it.
-        let footerIndex = 0;
-        const requests = planRegion.requests.map((request) => {
-          const footer = request.treatment !== 'title';
-          const role = controlRoleOf(entry.layout, request.treatment, footerIndex);
-          if (footer) footerIndex += 1;
-          return { ...request, quad: footer ? cardQuad : titleQuad, controlRole: role };
-        });
-
-        // 2b. Sample. A rail's titles are composed from the rail itself rather
-        //     than cropped from a band, so those bands never reach the sampler.
-        const rail = entry.layout === 'stack' ? railTitleStrips(oriented.stack, requests) : [];
-        const railIds = new Set(rail.map((composed) => composed.request.stripId));
-        const sampled = await timed('sample', () =>
-          Promise.resolve(
-            // The sampler takes the ABI's own fields and nothing else: the
-            // control's role and the assigned quad are the host's account of a
-            // band, and sending them is invalid input for the whole request.
-            bridge.visionSample(
-              requests
-                .filter((request) => !railIds.has(request.stripId))
-                .map(({ controlRole: _role, ...request }) => request),
-            ),
+    /**
+     * Plan the bands of every examined region in ONE engine call.
+     *
+     * B's plan is a pure function of the region records it is handed, and the
+     * ABI takes a set of regions, so a pass asks once instead of once per card:
+     * the same bands under the same keys, with fewer crossings of the boundary
+     * and no region planned twice.
+     *
+     * A refusal of the whole batch is that batch's failure, never the pass's:
+     * every region is then asked for on its own, so one region the engine
+     * cannot plan still leaves the regions beside it readable (the R3 rule).
+     *
+     * @param {object[]} entries - the fitted regions of this pass.
+     */
+    async function planPass(entries) {
+      const readable = entries.filter((entry) => !entry.error);
+      // Nothing readable means nothing to ask the engine for: an empty request
+      // set is not a plan, it is no work, and the pass says so instead of
+      // calling out for it.
+      if (!readable.length) return;
+      const planned = await timed('plan', () =>
+        Promise.resolve(
+          bridge.identityPlan(
+            readable.map((entry) => ({
+              regionId: entry.key.regionId,
+              trackId: entry.key.trackId,
+              generation: entry.key.generation,
+              attempt: entry.key.attempt,
+              layout: entry.layout,
+              quad: entry.cardQuad,
+            })),
+            epoch,
+            frameId,
           ),
-        );
-        if (!sampled.ok) throw new EngineRefusal(fail('sample', sampled).error);
-        const strips = sampled.value.strips;
-        entry.planned = requests.length;
-        // How many bands the sampler actually cut. A rail composes its titles
-        // itself, so this is fewer than the plan asked for by design.
-        entry.sampled = strips.length;
-        const byId = new Map(strips.map((strip) => [strip.stripId, strip]));
+        ),
+      );
+      if (planned.ok) {
+        const answered = new Map((planned.value.regions || []).map((region) => [region.regionId, region]));
+        for (const entry of readable) {
+          const region = answered.get(entry.key.regionId);
+          if (!region) {
+            entry.error = 'the plan answered no region for these bands';
+            continue;
+          }
+          if (!sameKey(region.key, entry.key)) {
+            trace.keys.mismatch += 1;
+            entry.error = 'engine key mismatch: plan';
+            continue;
+          }
+          entry.requests = bandsOf(entry, region.requests);
+          entry.planned = entry.requests.length;
+        }
+        return;
+      }
+      trace.pass.batch = { plan: { calls: 1, refused: true, fallback: readable.length } };
+      for (const entry of readable) await planOne(entry);
+    }
 
-        // 2c. Copy the strips out in plan order, before the next region is
-        //     planned: the bridge retains only the strips of the most recent
-        //     sample. A band with no readable pixels is journalled as
-        //     unavailable with its own reason and the sampler's own account, so
-        //     a trace can say "the plan asked for six bands, four could be
-        //     read" instead of looking like the plan asked for four.
-        for (const composed of rail) {
+    /**
+     * The bands of a region that were actually sent to the sampler: every band
+     * the plan asked for, minus the ones the rail composed itself. These carry
+     * the control's own role, which is what a read is journalled with.
+     *
+     * @param {object} entry - the region.
+     * @returns {object[]} the sampled bands as the plan asked for them.
+     */
+    function samplerBands(entry) {
+      return entry.requests.filter((request) => !entry.railIds.has(request.stripId));
+    }
+
+    /**
+     * Account for one band of one region against the strip the sampler cut:
+     * copied out and kept, or journalled unavailable with its own reason.
+     *
+     * A band the sampler reported partly outside the card is never clamped and
+     * never read whole.
+     *
+     * @param {object} entry - the region this band belongs to.
+     * @param {object} request - the band the plan asked for.
+     * @param {object|null} strip - the sampler's answer for that band, if any.
+     * @throws {EngineRefusal} when the retained strip buffer is gone.
+     */
+    function collectStrips(entry, request, strip) {
+      const named = {
+        stripId: request.stripId,
+        kind: request.kind,
+        role: request.controlRole,
+        treatment: request.treatment,
+      };
+      if (!strip) {
+        entry.unavailable.push({ ...named, reason: 'the sampler returned no strip for this band' });
+        return;
+      }
+      if (!strip.valid) {
+        entry.unavailable.push({
+          ...named,
+          visible: strip.visible,
+          reason: `the sampler reported this band partly outside the card (visible ${strip.visible})`,
+        });
+        return;
+      }
+      const rgb = bridge.stripRgb(strip.index);
+      if (!rgb) throw new EngineRefusal('rust strip failed: internal:strip-buffer');
+      trace.copies.stripsOut += 1;
+      trace.copies.rgbOut += rgb.byteLength;
+      entry.recStrips.push({
+        data: rgb,
+        w: strip.width,
+        h: strip.height,
+        stripId: strip.stripId,
+        kind: request.kind,
+        role: request.controlRole,
+        treatment: request.treatment,
+        source: 'bridge-sample',
+        // Which of the region's two geometries this band was cut from.
+        quadSource: request.treatment === 'title' ? (entry.oriented.inset ? 'inset' : 'card') : 'card',
+        visible: strip.visible,
+      });
+    }
+
+    /**
+     * Close one region's sampling account: how many bands the plan asked for,
+     * how many the sampler was asked to cut, and how many of those were valid.
+     *
+     * @param {object} entry - the region this account belongs to.
+     */
+    function finishSampling(entry) {
+      entry.valid = Math.max(0, (entry.sampled ?? 0) - (entry.unavailable?.length ?? 0));
+    }
+
+    /**
+     * Cut and copy out every band the plans asked for, in as few sampler calls
+     * as the pass allows.
+     *
+     * The sampler rectifies each request against the frame the last locate saw
+     * and retains only the strips of the most recent call, so a pass that
+     * samples once keeps every region's strips alive together and copies them
+     * all out before a single release. A rail composes its own titles from the
+     * rail's pixels, so those bands never reach the sampler and are composed
+     * here with the control's own reflow.
+     *
+     * As with the plan, a batch the engine refuses is asked for per region
+     * afterwards instead of being refused for the whole pass.
+     *
+     * @param {object[]} entries - the fitted, planned regions of this pass.
+     */
+    async function samplePass(entries) {
+      const readable = entries.filter((entry) => !entry.error);
+      if (!readable.length) return;
+      for (const entry of readable) {
+        try {
+          entry.rail = entry.layout === 'stack' ? railTitleStrips(entry.oriented.stack, entry.requests) : [];
+        } catch (err) {
+          entry.error =
+            err instanceof EngineRefusal ? err.message : `rust prepare failed: ${String(err?.message ?? err)}`;
+          continue;
+        }
+        const railIds = new Set(entry.rail.map((composed) => composed.request.stripId));
+        entry.railIds = railIds;
+        for (const composed of entry.rail) {
           entry.recStrips.push({
             data: composed.strip.data,
             w: composed.strip.w,
@@ -559,58 +725,93 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
             visible: null,
           });
         }
-        for (const request of requests) {
-          if (railIds.has(request.stripId)) continue;
-          const named = {
-            stripId: request.stripId,
-            kind: request.kind,
-            role: request.controlRole,
-            treatment: request.treatment,
-          };
-          const strip = byId.get(request.stripId);
-          if (!strip) {
-            entry.unavailable.push({ ...named, reason: 'the sampler returned no strip for this band' });
-            continue;
+        // The sampler takes the ABI's own fields and nothing else: the
+        // control's role is the host's account of a band, and sending it is
+        // invalid input for the whole request.
+        entry.sampleRequests = entry.requests
+          .filter((request) => !railIds.has(request.stripId))
+          .map(({ controlRole: _role, ...request }) => request);
+        entry.planned = entry.requests.length;
+        entry.sampled = entry.sampleRequests.length;
+      }
+      const pending = readable.filter((entry) => !entry.error && entry.sampleRequests.length);
+      if (!pending.length) return;
+      const asked = pending.flatMap((entry) => entry.sampleRequests.map((request) => ({ entry, request })));
+      const sampled = await timed('sample', () =>
+        Promise.resolve(bridge.visionSample(asked.map(({ request }) => request))),
+      );
+      if (sampled.ok) {
+        const byId = new Map(sampled.value.strips.map((strip) => [strip.stripId, strip]));
+        for (const entry of pending) {
+          try {
+            for (const request of samplerBands(entry)) collectStrips(entry, request, byId.get(request.stripId) ?? null);
+          } catch (err) {
+            entry.error =
+              err instanceof EngineRefusal ? err.message : `rust prepare failed: ${String(err?.message ?? err)}`;
           }
-          if (!strip.valid) {
-            // Out of bounds is reported, never clamped and never read whole.
-            entry.unavailable.push({
-              ...named,
-              visible: strip.visible,
-              reason: `the sampler reported this band partly outside the card (visible ${strip.visible})`,
-            });
-            continue;
-          }
-          const rgb = bridge.stripRgb(strip.index);
-          if (!rgb) throw new EngineRefusal({ ok: false, error: 'rust strip failed: internal:strip-buffer' });
-          trace.copies.stripsOut += 1;
-          trace.copies.rgbOut += rgb.byteLength;
-          entry.recStrips.push({
-            data: rgb,
-            w: strip.width,
-            h: strip.height,
-            stripId: strip.stripId,
-            kind: request.kind,
-            role: request.controlRole,
-            treatment: request.treatment,
-            source: 'bridge-sample',
-            // Which of the region's two geometries this band was cut from.
-            quadSource: request.treatment === 'title' ? (oriented.inset ? 'inset' : 'card') : 'card',
-            visible: strip.visible,
-          });
         }
         bridge.releaseStrips();
-        entry.valid = strips.filter((strip) => strip.valid).length;
-      } catch (err) {
-        entry.error =
-          err instanceof EngineRefusal ? err.message : `rust prepare failed: ${String(err?.message ?? err)}`;
+        return;
       }
-      entry.ms = Math.round(clock.now() - t);
-      return entry;
+      // The batch was refused as a whole: ask for each region's own strips
+      // before any of them is called unread, and record the fallback.
+      trace.pass.batch = { ...(trace.pass.batch || {}), sample: { calls: 1, refused: true, fallback: pending.length } };
+      for (const entry of pending) {
+        const own = await timed('sample', () => Promise.resolve(bridge.visionSample(entry.sampleRequests)));
+        if (!own.ok) {
+          entry.error = fail('sample', own).error;
+          continue;
+        }
+        const byId = new Map(own.value.strips.map((strip) => [strip.stripId, strip]));
+        try {
+          for (const request of samplerBands(entry)) collectStrips(entry, request, byId.get(request.stripId) ?? null);
+        } catch (err) {
+          entry.error =
+            err instanceof EngineRefusal ? err.message : `rust prepare failed: ${String(err?.message ?? err)}`;
+        }
+        bridge.releaseStrips();
+      }
+    }
+
+
+    /**
+     * Group this pass's strips into recognizer invocations.
+     *
+     * One invocation carries as many bands as the strip bound allows, in plan
+     * order and padded to the widest band it carries. Bands are packed to the
+     * bound rather than to their own widths: the recognizer's cost is the
+     * invocation and the tensor it reads, and measurement on the three-card
+     * fixture showed a pass split into three narrow invocations costing more
+     * wall clock than one invocation that pads a few bands. A chunk never
+     * splits a region.
+     *
+     * Packing changes no evidence: a band keeps its region, band id and key,
+     * and decodes from the row it was actually packed into.
+     *
+     * @param {object[]} prepared - the regions examined by this pass.
+     * @returns {Array<{width: number, rows: Array<{entry: object, strip: object}>}>}
+     */
+    function packInvocations(prepared) {
+      const rows = [];
+      for (const entry of prepared) {
+        for (const strip of entry.recStrips) rows.push({ entry, strip });
+      }
+      const invocations = [];
+      for (let i = 0; i < rows.length; i += limits.maxStrips) {
+        const chunk = rows.slice(i, i + limits.maxStrips);
+        const width = Math.max(REC_MIN_WIDTH, ...chunk.map((row) => row.strip.w));
+        const index = invocations.length;
+        chunk.forEach((row, position) => {
+          row.strip.recRun = index;
+          row.strip.recRow = position;
+        });
+        invocations.push({ width, rows: chunk });
+      }
+      return invocations;
     }
 
     /** Decode and prove one region on its own; journal whatever came of it. */
-    async function decide(entry, run, cursor) {
+    async function decide(entry, runs) {
       const { track } = entry.job;
       const record = (outcome, detail) => {
         trace.jobs.push({ ...journal(entry.job, outcome, { stage: 'read', ...detail }), ms: entry.ms });
@@ -662,7 +863,11 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       // band is a retry the engine owns, and the host never decides it itself.
       // With nothing recognized there is nothing to decode, so the reads the
       // engine is asked to judge are simply empty.
-      if (!run) entry.decoded = 0;
+      // The bands this region has that were actually packed into an
+      // invocation. A band whose invocation never ran decodes to nothing and
+      // is named below, never guessed at.
+      const packed = entry.recStrips.filter((strip) => runs[strip.recRun]);
+      entry.decoded = 0;
       const { oriented, layout, key } = entry;
       const t = clock.now();
       // What the recognizer read, so a refusal at any later step can still be
@@ -671,15 +876,18 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       try {
         // 3a. Decode: B decodes each of this region's strips under the exact
         //     alphabet the recognizer emitted for this invocation.
-        for (let i = 0; run && i < entry.recStrips.length; i++) {
-          const strip = entry.recStrips[i];
+        for (const strip of packed) {
+          const run = runs[strip.recRun];
           const d = await timed('decode', () =>
             Promise.resolve(
               bridge.identityDecode(
                 run.logits.data,
                 run.logits.dims[1],
                 run.logits.dims[2],
-                cursor + i,
+                // The row this band was packed into, not its position in the
+                // region: bands of one region may travel in more than one
+                // invocation when their widths differ.
+                strip.recRow,
                 // The lab recognizer's compacted winning-class alphabet for
                 // the invocation that read this strip, snapshotted with it.
                 run.chars,
@@ -858,9 +1066,15 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         track.known = hit;
         track.probe = !hit || (!result.ok && layout !== 'stack' && oriented.rotation === 0);
         track.opposite = !hit && !entry.opposite && layout === 'standard';
-        // A proved card rests; a picker is settled as far as this frame can
-        // settle it, so the loop moves on instead of re-reading the same
-        // footer; only a retry (incomplete evidence) is worth another pass.
+        // How long this region rests before the pass reads it again. R5
+        // measured a bounded fresh-frame retry in this place - re-read an
+        // unresolved region on the next frame for a few retries, then rest -
+        // and dropped it: on the three-card fixture a still camera presents the
+        // same pixels every frame, so a re-read returned the same decision and
+        // cost a full recognition (22 engine passes in 30 s against the 15 the
+        // park allows, with no faster proof). The engine epoch advances only on
+        // a reset, so the scheduler cannot yet tell a repeated frame from a
+        // fresh presentation; until it can, the park is the cheaper bound.
         track.due = clock.now() + (hit || answer.kind === 'choice' ? 5000 : track.opposite ? 0 : Math.min(1500, 200 * entry.attempt));
         const c = candidates.find((c) => c.number === track.number);
         if (c) c.quad = oriented.quad.map((p) => [p.x, p.y]);
@@ -882,67 +1096,51 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       }
     }
 
-    // 3. Examine every region the scheduler put forward, in its own order.
+    // 3. Fit every region the scheduler put forward, in its own order.
     const prepared = [];
     for (const job of selected) {
-      const entry = await prepare(job);
-      prepared.push(entry);
+      prepared.push(fitRegion(job));
       trace.pass.examined += 1;
     }
 
-    // 4. Recognize the whole pass in as few invocations as the batch bound
-    //    allows: region-aligned chunks, strips in the order they were
-    //    planned, one common width per chunk. Nothing is merged across
-    //    regions - each strip keeps its own region, band and key, and a chunk
-    //    never splits a region so its strips decode under one alphabet.
-    const chunks = [];
-    let chunk = { entries: [], strips: [] };
-    for (const entry of prepared) {
-      if (chunk.strips.length && chunk.strips.length + entry.recStrips.length > limits.maxStrips) {
-        chunks.push(chunk);
-        chunk = { entries: [], strips: [] };
-      }
-      chunk.entries.push(entry);
-      chunk.strips.push(...entry.recStrips);
-      entry.runIndex = chunks.length;
-    }
-    if (chunk.strips.length) chunks.push(chunk);
+    // 4. Plan and sample the whole pass: one engine call each, not one per
+    //    card. Every band still carries the key and the band id it was planned
+    //    under, and a region the engine refuses is refused on its own.
+    await planPass(prepared);
+    await samplePass(prepared);
+    for (const entry of prepared) finishSampling(entry);
+
+    // 5. Recognize the whole pass in as few invocations as the batch bound and
+    //    the strip widths allow. An invocation is a packing, not a unit of
+    //    evidence: every strip keeps its own region, band, key and row, and a
+    //    band is padded only out to the width bucket its own width falls in,
+    //    never out to a wider neighbour's width.
+    const invocations = packInvocations(prepared);
     const runs = [];
-    // An entry with no strips of its own still needs a chunk index: it has
-    // nothing to decode, so it rides the last invocation (or none at all).
-    for (const part of chunks) {
-      if (!part.strips.length) continue;
+    for (const invocation of invocations) {
       const tRec = clock.now();
-      const chunkWidth = Math.max(320, ...part.strips.map((strip) => strip.w));
-      const pixels = packRecBatch(
-        part.strips,
-        part.strips.map((_, i) => i),
-        chunkWidth,
-      );
+      const strips = invocation.rows.map((row) => row.strip);
+      const pixels = packRecBatch(strips, strips.map((_, i) => i), invocation.width);
       const out = (
         await env.rec.run({
-          [env.rec.inputNames[0]]: new env.ort.Tensor(
-            'float32',
-            pixels,
-            [part.strips.length, 3, 48, chunkWidth],
-          ),
+          [env.rec.inputNames[0]]: new env.ort.Tensor('float32', pixels, [strips.length, 3, 48, invocation.width]),
         })
       )[env.rec.outputNames[0]];
       trace.methods.recJs.calls += 1;
-      trace.methods.recJs.strips += part.strips.length;
+      trace.methods.recJs.strips += strips.length;
       trace.methods.recJs.ms += Math.round((clock.now() - tRec) * 100) / 100;
       trace.pass.ocrCalls += 1;
       // The alphabet the recognizer emitted for THIS invocation; a later
       // invocation compacts a different one, so it travels with the logits.
-      runs.push({ logits: out, chars: env.chars ? Array.from(env.chars) : null, cursor: part.strips.length });
+      runs.push({ logits: out, chars: env.chars ? Array.from(env.chars) : null });
     }
     if (runs.length && !isCurrent(epoch)) {
       trace.keys.stale += 1;
       return { ok: false, stale: true, error: 'scan epoch changed' };
     }
 
-    // 5. Decode and prove each region on its own.
-    let cursor = 0;
+    // 6. Decode and prove each region on its own, from the rows its own bands
+    //    were packed into.
     for (const entry of prepared) {
       if (!isCurrent(epoch)) {
         trace.keys.stale += 1;
@@ -953,9 +1151,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
           timings: engineOf({ total_ms: Math.round(clock.now() - start) }),
         };
       }
-      await decide(entry, runs[entry.runIndex], cursor);
-      cursor += entry.recStrips.length;
+      await decide(entry, runs);
     }
+
 
     timings.covered = jobs.filter((j) => j.track.known).length;
     // The wall-clock cost of this pass, inside the trace: a pass that is slow
