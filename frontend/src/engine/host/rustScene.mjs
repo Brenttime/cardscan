@@ -1,3 +1,4 @@
+import { paperFaces, imprintRows } from './printFit.mjs';
 // Rust scene orchestration (C lane, plan §3 / C2): the opt-in scene capture
 // that runs the LINKED Rust engines — vision (A) locate + sample, identity
 // (B) plan + decode + resolve — behind the bridge facade, with the existing
@@ -386,6 +387,8 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       return refuse('locate', located);
     }
     const regions = decodeRegions(located.value).map((region) => ({ ...region, bounds: boundsOf(region.corners) }));
+    const recovered = new Set(paperFaces(frame, regions));
+    regions.push(...recovered);
     const jobs = queue.assign(frame, regions);
     // How much the Rust locator actually saw and what the scheduler made of
     // it, so a tray that came up short can be told apart from a locator that
@@ -452,7 +455,7 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       };
       const t = clock.now();
       try {
-        const oriented = fit(frame, { quad: region.corners, rotated: region.rotationCW !== 0 }, opposite);
+        const oriented = recovered.has(region) ? {quad: region.corners, paper:true, rotation:0} : fit(frame, { quad: region.corners, rotated: region.rotationCW !== 0 }, opposite);
         entry.oriented = oriented;
         entry.layout = oriented.stack ? 'stack' : oriented.inset ? 'inset' : oriented.paper ? 'paper' : 'standard';
         entry.rotation = oriented.rotation;
@@ -493,11 +496,20 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
      * @returns {object[]} the same bands, each carrying `quad` and `controlRole`.
      */
     function bandsOf(entry, requests) {
+      const rows = entry.layout !== 'paper' ? imprintRows(frame, entry.cardQuad) : null;
       let footerIndex = 0;
       return requests.map((request) => {
         const footer = request.treatment !== 'title';
         const role = controlRoleOf(entry.layout, request.treatment, footerIndex);
         if (footer) footerIndex += 1;
+        if (footer && rows?.[request.kind]) {
+          const y = rows[request.kind];
+          const pad = footerIndex % 2 ? 0.010 : 0.011;
+          const left = request.kind === 'set' ? 0.038 : 0.076;
+          const shift = entry.layout === 'inset' ? 0.025 : 0;
+          const right = request.kind === 'set' ? 0.196 : 0.175;
+          return { ...request, rect: [left + shift, right + shift, y-pad, y+pad], quad: entry.cardQuad, controlRole: role };
+        }
         return { ...request, quad: footer ? entry.cardQuad : entry.titleQuad, controlRole: role };
       });
     }
