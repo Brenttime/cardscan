@@ -16,6 +16,7 @@ import numpy as np
 cv.setNumThreads(3)
 cv.setRNGSeed(17)
 from art_index import ArtIndex
+from partial import TitleBank
 from rank import rank
 
 W, H = 360, 502
@@ -201,6 +202,11 @@ def main():
         type=Path,
         help="Page exact reference features from this local directory",
     )
+    parser.add_argument(
+        "--partial-titles",
+        action="store_true",
+        help="Report exposed rear titles separately from printing candidates",
+    )
     args = parser.parse_args()
     panel = json.loads((args.cache / "panel.json").read_text())
     if args.feature_dir:
@@ -220,19 +226,18 @@ def main():
             )
     print(len(refs), "references")
     index = ArtIndex(refs, panel) if args.indexed else None
-    results = []
-    for path in args.frames:
-        # A prior scene must not change the random search trees or RANSAC.
-        cv.setRNGSeed(17)
-        image = cv.imread(str(path), cv.IMREAD_GRAYSCALE)
-        if image is None:
-            raise ValueError(f"Unreadable frame: {path}")
-        start = time.perf_counter()
-        scaled = cv.resize(image, None, fx=0.625, fy=0.625, interpolation=cv.INTER_AREA)
+    titles = TitleBank(images, panel) if args.partial_titles else None
+
+    def detect(image, scale):
+        scaled = (
+            image
+            if scale == 1
+            else cv.resize(image, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+        )
         # Maintain feature density on larger scenes instead of starving
         # weaker copies when other cards consume the global SIFT budget.
         points, desc = features(scaled, max(9000, scaled.size // 160))
-        points /= 0.625
+        points /= scale
         matcher = cv.FlannBasedMatcher({"algorithm": 1, "trees": 2}, {"checks": 16})
         selected = index.select(desc) if index else set(refs)
         if len(points) >= 8:
@@ -252,6 +257,40 @@ def main():
             order = {k: i for i, k in enumerate(panel)}
             hits.sort(key=lambda h: (-h["inliers"], order[h["key"]]))
             rows = rank(image, images, hits, panel)
+        return rows, hits, selected, fallback
+
+    results = []
+    for path in args.frames:
+        # A prior scene must not change the random search trees or RANSAC.
+        cv.setRNGSeed(17)
+        image = cv.imread(str(path), cv.IMREAD_GRAYSCALE)
+        if image is None:
+            raise ValueError(f"Unreadable frame: {path}")
+        start = time.perf_counter()
+        rows, hits, selected, fallback = detect(image, 0.625)
+        retried = max(image.shape) <= 800 and not any(r["candidate"] for r in rows)
+        if retried:
+            cv.setRNGSeed(17)
+            retry, other, _, _ = detect(image, 1.0)
+            if not rows or (
+                len(rows) == len(retry) == 1
+                and retry[0]["candidate"]
+                and np.linalg.norm(np.subtract(rows[0]["center"], retry[0]["center"]))
+                < 0.05 * min(image.shape)
+            ):
+                rows, hits = retry, other
+        partials = []
+        if titles and rows:
+            quads = [
+                np.asarray(h["quad"], dtype=np.float32)
+                for h in hits
+                if any(
+                    row["candidate"] == h["key"]
+                    and np.linalg.norm(np.mean(h["quad"], axis=0) - row["center"]) < 5
+                    for row in rows
+                )
+            ]
+            partials = titles.hints(image, quads)
         ms = round(1000 * (time.perf_counter() - start))
         print(path.name, ms, [r["candidate"] for r in rows])
         results.append(
@@ -261,6 +300,8 @@ def main():
                 "shortlist": sorted(selected),
                 "fallback": fallback,
                 "hits": hits,
+                "partial_titles": partials,
+                "native_retry": retried,
                 "rows": rows,
             }
         )
