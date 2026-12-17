@@ -43,6 +43,27 @@ ort.env.wasm.numThreads = 1;
 
 // Set from the load message: '' on the web (same origin), the user's server URL
 // in the native app, where relative paths would resolve inside the app bundle.
+// R5 memory attribution: the browser's own accounting of what THIS worker
+// holds, split by the engine it attributes it to (JS heap vs WebAssembly
+// memory vs the ONNX/ORT buffers). Returns null where the platform will not
+// attribute it, so a number is never invented; the process-tree PSS measured
+// outside the worker stays the ground measure.
+async function measureMemory() {
+  if (!self.crossOriginIsolated || typeof performance?.measureUserAgentSpecificMemory !== 'function') return null;
+  try {
+    const report = await performance.measureUserAgentSpecificMemory();
+    return {
+      bytes: report.bytes,
+      breakdown: report.breakdown.map((b) => ({
+        protocol: b.protocol,
+        types: b.types.map((t) => ({ type: t.type, bytes: t.bytes })),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
 let ORIGIN = '';
 const BASE = '/scan-assets/';
 const CACHE = 'scrybox-scan-assets';
@@ -148,6 +169,8 @@ async function load() {
       ? { mode: 'rust', buildId: rust.abi.build_id, catalog: rust.catalog }
       : { mode: 'js-fallback', fallback: rust.fallback };
   }
+  // Attribute what the loaded worker holds before the first frame is read.
+  info.mem = await measureMemory();
   return { reader, scene, regionEnv, info, loadMs: Math.round(performance.now() - t0), rust };
 }
 
@@ -191,10 +214,17 @@ async function initRust({ regionEnv, dictText, rawIndex }) {
   if (!loaded.ok) {
     return { fallback: { code: loaded.code, key: loaded.key ?? null, detail: 'catalog dump rejected by the engine' } };
   }
+  // The full parse above exists to build the catalog dump; once the engine has
+  // proved against it, the scene reads exactly one section of it - the
+  // title -> printing-index map, for alternative counts and a picker label
+  // (rustScene.mjs). Handing the scene just that map lets the multi-megabyte
+  // raw parse fall out of scope here instead of being retained for the whole
+  // session. The proof itself is the engine's, from its own catalog; nothing
+  // about the reads depends on which JS copy of the catalog is kept.
   const scene = createRustScene({
     bridge,
     env: regionEnv,
-    rawIndex,
+    rawIndex: { byTitle: rawIndex.byTitle },
     clock: { now: () => performance.now() },
     currentEpoch: () => engineEpoch,
     isCurrent: (epoch) => epoch === engineEpoch,
