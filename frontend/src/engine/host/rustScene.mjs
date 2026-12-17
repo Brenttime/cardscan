@@ -57,65 +57,8 @@ export const PASS_BOUND = Object.freeze({
   maxStrips: 24,
 });
 
-/**
- * How long one region rests before this pass reads it again, ms.
- *
- * `provedMs` is a card whose printing is proved: its row is committed and
- * another read of the same pixels is duplicate work. `settledMs` is a region
- * whose bounded prompt retries are spent, which rests for as long as a proved
- * one so a card the camera cannot prove never costs a pass every frame.
- */
-const REST = Object.freeze({ provedMs: 5000, settledMs: 5000 });
-
-/**
- * The bounded prompt fresh-frame retry for a region the engine could not
- * prove. `retry` means another observation could supply the missing evidence
- * and `choice` means the title agreed while the footer named several
- * printings; neither is settled by this frame, so the region is due again on
- * the next frame - a fresh observation of a place the camera has not settled -
- * for at most `max` retries.
- */
-const PROMPT_RETRY = Object.freeze({ max: 4, spacingMs: 120 });
-
-/**
- * Recognizer tensor geometry. The recognizer reads a strip of height 48 padded
- * to one common tensor width per invocation, so the width bucket bounds the
- * padding a narrow band pays for travelling with a wider one.
- */
+/** The narrowest tensor width the recognizer is given, px. */
 const REC_MIN_WIDTH = 320;
-const REC_WIDTH_STEP = 64;
-
-/**
- * When one region is worth reading again, and how the prompt-retry bound is
- * accounted.
- *
- * @param {object} args
- * @param {boolean} args.hit - the engine proved one printing for this region.
- * @param {string} args.kind - the engine's decision kind.
- * @param {boolean} args.opposite - this examination already read the other end.
- * @param {number} args.prompt - prompt retries already spent on this region.
- * @returns {{ afterMs: number, prompt: number, reason: string }} the rest, the
- *   next prompt-retry account, and why.
- */
-function nextRead({ hit, kind, opposite, prompt }) {
-  if (opposite) {
-    return { afterMs: 0, prompt, reason: 'the other end of the card is read on the next pass' };
-  }
-  if (hit) {
-    return { afterMs: REST.provedMs, prompt: 0, reason: 'the printing is proved, so its row is committed' };
-  }
-  if (prompt < PROMPT_RETRY.max) {
-    return {
-      afterMs: PROMPT_RETRY.spacingMs,
-      prompt: prompt + 1,
-      reason:
-        kind === 'choice'
-          ? 'the picker stands until a fresh frame proves it, so the region is read again next frame'
-          : 'the engine asked for another observation, so the region is read again next frame',
-    };
-  }
-  return { afterMs: REST.settledMs, prompt, reason: 'the prompt retries are spent, so the region rests' };
-}
 
 /**
  * The control's own footer roles, in the order `scanlab/regionRead.mjs` samples
@@ -242,7 +185,7 @@ function scheduler() {
         }
       }
       if (track) spare.delete(track);
-      else track = { number: ++serial, attempts: 0, due: 0, prompt: 0 };
+      else track = { number: ++serial, attempts: 0, due: 0 };
       Object.assign(track, { bounds: region.bounds, sig, missed: 0 });
       return { region, track };
     });
@@ -834,41 +777,35 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     /**
      * Group this pass's strips into recognizer invocations.
      *
-     * The tensor one invocation reads is as wide as its widest band, so a
-     * narrow band travelling with a wide one is padded out to that width and
-     * the recognizer reads the padding as pixels. Bands are therefore grouped
-     * by the width bucket they fall in, which costs at most one bucket of
-     * padding per band and keeps the number of invocations to the handful of
-     * distinct widths a scene actually presents. Each invocation stays inside
-     * the strip bound.
+     * One invocation carries as many bands as the strip bound allows, in plan
+     * order and padded to the widest band it carries. Bands are packed to the
+     * bound rather than to their own widths: the recognizer's cost is the
+     * invocation and the tensor it reads, and measurement on the three-card
+     * fixture showed a pass split into three narrow invocations costing more
+     * wall clock than one invocation that pads a few bands. A chunk never
+     * splits a region.
      *
-     * Packing changes no evidence: a strip keeps its region, band, key and its
-     * own row of the tensor it was packed into.
+     * Packing changes no evidence: a band keeps its region, band id and key,
+     * and decodes from the row it was actually packed into.
      *
      * @param {object[]} prepared - the regions examined by this pass.
      * @returns {Array<{width: number, rows: Array<{entry: object, strip: object}>}>}
      */
     function packInvocations(prepared) {
-      const buckets = new Map();
+      const rows = [];
       for (const entry of prepared) {
-        for (const strip of entry.recStrips) {
-          const width = Math.max(REC_MIN_WIDTH, Math.ceil(strip.w / REC_WIDTH_STEP) * REC_WIDTH_STEP);
-          if (!buckets.has(width)) buckets.set(width, []);
-          buckets.get(width).push({ entry, strip });
-        }
+        for (const strip of entry.recStrips) rows.push({ entry, strip });
       }
       const invocations = [];
-      for (const width of [...buckets.keys()].sort((a, b) => a - b)) {
-        const rows = buckets.get(width);
-        for (let i = 0; i < rows.length; i += limits.maxStrips) {
-          const chunk = rows.slice(i, i + limits.maxStrips);
-          const index = invocations.length;
-          chunk.forEach((row, position) => {
-            row.strip.recRun = index;
-            row.strip.recRow = position;
-          });
-          invocations.push({ width, rows: chunk });
-        }
+      for (let i = 0; i < rows.length; i += limits.maxStrips) {
+        const chunk = rows.slice(i, i + limits.maxStrips);
+        const width = Math.max(REC_MIN_WIDTH, ...chunk.map((row) => row.strip.w));
+        const index = invocations.length;
+        chunk.forEach((row, position) => {
+          row.strip.recRun = index;
+          row.strip.recRow = position;
+        });
+        invocations.push({ width, rows: chunk });
       }
       return invocations;
     }
@@ -1088,13 +1025,8 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
               ? { title: answer.title, candidates: answer.candidates.length, reason: answer.reason }
               : { reason: answer.reason }),
         });
-        // When this region is worth reading again, decided here so the journal
-        // and the scheduler agree on one number.
-        const rest = nextRead({ hit: answer.kind === 'exact', kind: answer.kind, opposite: entry.opposite, prompt: track.prompt });
-        track.prompt = rest.prompt;
         record(answer.kind, {
           attempt: entry.attempt,
-          next: { afterMs: rest.afterMs, prompt: rest.prompt, reason: rest.reason },
           layout,
           rotation: oriented.rotation,
           reason: answer.reason ?? null,
@@ -1134,10 +1066,16 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         track.known = hit;
         track.probe = !hit || (!result.ok && layout !== 'stack' && oriented.rotation === 0);
         track.opposite = !hit && !entry.opposite && layout === 'standard';
-        // A proved card rests. An unresolved one is read again on the next
-        // frame while its prompt retries last, and rests only when they are
-        // spent: a picker is not a verdict on the pixels (plan §6).
-        track.due = clock.now() + rest.afterMs;
+        // How long this region rests before the pass reads it again. R5
+        // measured a bounded fresh-frame retry in this place - re-read an
+        // unresolved region on the next frame for a few retries, then rest -
+        // and dropped it: on the three-card fixture a still camera presents the
+        // same pixels every frame, so a re-read returned the same decision and
+        // cost a full recognition (22 engine passes in 30 s against the 15 the
+        // park allows, with no faster proof). The engine epoch advances only on
+        // a reset, so the scheduler cannot yet tell a repeated frame from a
+        // fresh presentation; until it can, the park is the cheaper bound.
+        track.due = clock.now() + (hit || answer.kind === 'choice' ? 5000 : track.opposite ? 0 : Math.min(1500, 200 * entry.attempt));
         const c = candidates.find((c) => c.number === track.number);
         if (c) c.quad = oriented.quad.map((p) => [p.x, p.y]);
         results.set(track.number, {
