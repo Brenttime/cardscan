@@ -14,6 +14,50 @@ def gradient(image):
     return cv.Sobel(cv.GaussianBlur(image, (3, 3), 0.7), cv.CV_32F, 1, 0)
 
 
+def blur_samples(base):
+    for sigma in (1.0, 1.6, 2.2, 2.8, 3.4):
+        yield cv.GaussianBlur(base, (0, 0), sigma)
+    smooth = cv.GaussianBlur(base, (0, 0), 1.1)
+    for dx in range(0, 11, 2):
+        for dy in range(-6, 7, 2):
+            if not dx and dy <= 0:
+                continue
+            kernel = np.zeros((21, 21), np.float32)
+            cv.line(kernel, (10 - dx, 10 - dy), (10 + dx, 10 + dy), 1)
+            yield cv.filter2D(smooth, -1, kernel / kernel.sum())
+
+
+def motion_conflict(observed, base):
+    """Estimate smear on the set line alone. Never promote a weak imprint."""
+    best = 0.78
+    fit = None
+    for sample in blur_samples(base):
+        expected = gradient(sample)
+        patch = expected[68:87, 37:129]
+        if patch.std() < 1:
+            continue
+        corr = cv.matchTemplate(observed[54:101, 23:143], patch, cv.TM_CCOEFF_NORMED)
+        _, quality, _, (x, y) = cv.minMaxLoc(corr)
+        if quality > best:
+            best = quality
+            fit = expected, x, y
+    if fit is None:
+        return False
+    expected, x, y = fit
+    window = observed[y + 33 : y + 56, x + 26 : x + 109]
+    # Allow a small scale error before declaring a contradiction. Fit the
+    # entire line at once; separate digit offsets would explain wrong numbers.
+    strongest = 0.0
+    for scale in (0.96, 0.98, 1.0, 1.02, 1.04):
+        move = cv.getRotationMatrix2D((80, 60), 0, scale)
+        patch = cv.warpAffine(expected, move, (170, 124))[49:68, 43:120]
+        if patch.std() < 1:
+            continue
+        score = cv.matchTemplate(window, patch, cv.TM_CCOEFF_NORMED).max()
+        strongest = max(strongest, float(score))
+    return strongest < 0.75 or best - strongest > 0.08
+
+
 def inconsistent_digits(obs, quad, reference):
     """Veto only: fit blur and translation on the independent set-code row."""
     dst = np.array([[0, -880], [720, -880], [720, 124], [0, 124]], dtype=np.float32)
@@ -47,7 +91,7 @@ def inconsistent_digits(obs, quad, reference):
     return bool(
         (best > 0.78 and best - number > 0.12)
         or (best > 0.85 and best - min(left, right) > 0.15)
-    )
+    ) or motion_conflict(observed, base)
 
 
 class NumberBank:

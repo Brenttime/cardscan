@@ -2,7 +2,7 @@ import unittest
 
 import cv2 as cv
 import numpy as np
-from number_bank import NumberBank, inconsistent_digits
+from number_bank import NumberBank, gradient, inconsistent_digits, motion_conflict
 from rank import dest
 
 
@@ -29,6 +29,21 @@ class NumberBankTest(unittest.TestCase):
         self.assertFalse(inconsistent_digits(observed, dest, image))
         self.assertTrue(inconsistent_digits(observed, dest, altered))
         self.assertFalse(inconsistent_digits(np.zeros_like(image), dest, altered))
+
+    def test_directional_fit_never_turns_flat_anchor_into_evidence(self):
+        rng = np.random.default_rng(873)
+        ref = np.zeros((124, 170), np.uint8)
+        ref[49:67, 43:120] = rng.integers(0, 255, (18, 77), dtype=np.uint8)
+        ref[69:86, 37:129] = rng.integers(0, 255, (17, 92), dtype=np.uint8)
+        kernel = np.zeros((21, 21), np.float32)
+        cv.line(kernel, (4, 12), (16, 8), 1)
+        observed = gradient(
+            cv.filter2D(cv.GaussianBlur(ref, (0, 0), 1.1), -1, kernel / kernel.sum())
+        )
+        self.assertFalse(motion_conflict(observed, ref))
+        ref[49:67, 43:120] = rng.integers(0, 255, (18, 77), dtype=np.uint8)
+        self.assertTrue(motion_conflict(observed, ref))
+        self.assertFalse(motion_conflict(observed, np.zeros_like(ref)))
 
     def test_veto_only_different_strong_number_in_same_set(self):
         panel = {
