@@ -390,6 +390,19 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     }
     const regions = decodeRegions(located.value).map((region) => ({ ...region, bounds: boundsOf(region.corners) }));
     const recovered = new Set(paperFaces(frame, regions));
+    // A landscape outline can be formed from the two upper corners of a
+    // portrait sheet and an unrelated edge on a neighbouring sleeve. Keep
+    // the optical paper fit instead only where they occupy the same space.
+    for (const { bounds: b } of recovered) {
+      for (let i = regions.length - 1; i >= 0; --i) {
+        const a = regions[i].bounds;
+        if (a.w <= a.h) continue;
+        const dx = Math.min(b.x + b.w, a.x + a.w) - Math.max(b.x, a.x);
+        const dy = Math.min(b.y + b.h, a.y + a.h) - Math.max(b.y, a.y);
+        if (dx > b.w * .92 && dy > a.h * .92 && Math.abs(a.x-b.x) < b.w * .06
+            && Math.abs(a.y-b.y) < b.h * .06) regions.splice(i, 1);
+      }
+    }
     regions.push(...recovered);
     const jobs = queue.assign(frame, regions);
     // How much the Rust locator actually saw and what the scheduler made of
@@ -790,13 +803,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
     /**
      * Group this pass's strips into recognizer invocations.
      *
-     * One invocation carries as many bands as the strip bound allows, in plan
-     * order and padded to the widest band it carries. Bands are packed to the
-     * bound rather than to their own widths: the recognizer's cost is the
-     * invocation and the tensor it reads, and measurement on the three-card
-     * fixture showed a pass split into three narrow invocations costing more
-     * wall clock than one invocation that pads a few bands. A chunk never
-     * splits a region.
+     * Split the two roles only when their different widths save substantial
+     * padding. Preserve plan order within each group and preserve the actual
+     * prediction alphabet, invocation and row used by each strip.
      *
      * Packing changes no evidence: a band keeps its region, band id and key,
      * and decodes from the row it was actually packed into.
@@ -810,9 +819,16 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
         for (const strip of entry.recStrips) rows.push({ entry, strip });
       }
       const invocations = [];
-      for (let i = 0; i < rows.length; i += limits.maxStrips) {
-        const chunk = rows.slice(i, i + limits.maxStrips);
-        const width = Math.max(REC_MIN_WIDTH, ...chunk.map((row) => row.strip.w));
+      // Narrow footers waste most of a title-sized tensor. Keep the original
+      // region/row link even when a region spans two prediction alphabets.
+      const titles = rows.filter(({strip}) => strip.treatment === 'title');
+      const footers = rows.filter(({strip}) => strip.treatment !== 'title');
+      const span = group => Math.max(160, ...group.map(({strip}) => strip.w));
+      const split = rows.length >= 18 && footers.length && span(footers) < span(titles) * .8;
+      const groups = split ? [titles, footers] : [rows];
+      for (const group of groups) for (let i = 0; i < group.length; i += limits.maxStrips) {
+        const chunk = group.slice(i, i + limits.maxStrips);
+        const width = Math.max(split ? 160 : REC_MIN_WIDTH, ...chunk.map((row) => row.strip.w));
         const index = invocations.length;
         chunk.forEach((row, position) => {
           row.strip.recRun = index;

@@ -166,6 +166,27 @@ test('a pass asks the engine once for every region it examines', async () => {
   assert.deepEqual(engine.jobs.map((j) => j.outcome), ['exact', 'exact', 'exact']);
 });
 
+test('narrow footer runs preserve the card key, band identities and source rows', async () => {
+  const { bridge, calls } = fakeBridge();
+  const env = fakeEnv();
+  const sample = bridge.visionSample;
+  bridge.visionSample = requests => {
+    const answer = sample(requests);
+    for (const strip of answer.value.strips) if (strip.treatment === 'footer') strip.width = 154;
+    return answer;
+  };
+  bridge.stripRgb = i => new Uint8Array((i % 6 < 2 ? 320 : 154) * 48 * 3).fill(120);
+  const out = await sceneOf({ bridge, env }).scan(frameOf(), true);
+  assert.equal(out.ok, true);
+  assert.deepEqual(env.tensors.map(t => t.dims), [[6, 3, 48, 320], [12, 3, 48, 160]]);
+  assert.deepEqual(calls.decode, [0,1,0,1,2,3, 2,3,4,5,6,7, 4,5,8,9,10,11]);
+  assert.equal(calls.resolve.length, 3);
+  for (const {key, reads} of calls.resolve) {
+    assert.equal(reads.length, 6);
+    assert.ok(reads.every(r => r.stripId.startsWith(`${key.regionId}:`)));
+  }
+});
+
 test('every band decodes from the row it was packed into', async () => {
   const { bridge, calls } = fakeBridge();
   const out = await sceneOf({ bridge, env: fakeEnv() }).scan(frameOf(), true);
