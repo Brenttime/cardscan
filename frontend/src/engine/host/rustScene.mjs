@@ -1,3 +1,5 @@
+import { footerPixels } from './footerOptics.mjs';
+import { fitSetLine, footerRect } from './footerLine.mjs';
 import { paperFaces, imprintRows } from './printFit.mjs';
 // Rust scene orchestration (C lane, plan §3 / C2): the opt-in scene capture
 // that runs the LINKED Rust engines — vision (A) locate + sample, identity
@@ -497,18 +499,16 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
      */
     function bandsOf(entry, requests) {
       const rows = entry.layout !== 'paper' ? imprintRows(frame, entry.cardQuad) : null;
+      entry.setLine = rows && ['stack', 'inset'].includes(entry.layout)
+        ? fitSetLine(frame, entry.cardQuad, rows) : null;
       let footerIndex = 0;
       return requests.map((request) => {
         const footer = request.treatment !== 'title';
         const role = controlRoleOf(entry.layout, request.treatment, footerIndex);
         if (footer) footerIndex += 1;
         if (footer && rows?.[request.kind]) {
-          const y = rows[request.kind];
-          const pad = footerIndex % 2 ? 0.010 : 0.011;
-          const left = request.kind === 'set' ? 0.038 : 0.076;
-          const shift = entry.layout === 'inset' ? 0.025 : 0;
-          const right = request.kind === 'set' ? 0.196 : 0.175;
-          return { ...request, rect: [left + shift, right + shift, y-pad, y+pad], quad: entry.cardQuad, controlRole: role };
+          const rect = footerRect(entry.layout, rows, entry.setLine, request.kind, footerIndex % 2 === 0);
+          return { ...request, rect, quad: entry.cardQuad, controlRole: role };
         }
         return { ...request, quad: footer ? entry.cardQuad : entry.titleQuad, controlRole: role };
       });
@@ -667,15 +667,16 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
       if (!rgb) throw new EngineRefusal('rust strip failed: internal:strip-buffer');
       trace.copies.stripsOut += 1;
       trace.copies.rgbOut += rgb.byteLength;
+      const { data, source } = footerPixels(frame, entry, request, strip, rgb);
       entry.recStrips.push({
-        data: rgb,
+        data,
         w: strip.width,
         h: strip.height,
         stripId: strip.stripId,
         kind: request.kind,
         role: request.controlRole,
         treatment: request.treatment,
-        source: 'bridge-sample',
+        source,
         // Which of the region's two geometries this band was cut from.
         quadSource: request.treatment === 'title' ? (entry.oriented.inset ? 'inset' : 'card') : 'card',
         visible: strip.visible,
