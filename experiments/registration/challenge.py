@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+from number_bank import NumberBank
 from rank import compare, size
 
 
@@ -15,6 +16,11 @@ def probe(cache, run, frames):
     def image(info):
         return cv.resize(cv.imread(str(cache / (info["id"] + ".jpg")), 0), size)
 
+    class Images:
+        def __getitem__(self, k):
+            return image(panel[k])
+
+    numbers = NumberBank(Images(), panel)
     scenes = json.loads(run.read_text())
     for i in frames:
         scene = scenes[i]
@@ -29,8 +35,10 @@ def probe(cache, run, frames):
             _, joint, num, code = compare(obs, ref, quad)
             return joint >= 0.89 and min(num, code) >= 0.85
 
-        trials = accepted = 0
-        for other in panel.values():
+        scores = numbers.scores(obs, quad, key)
+        missing = {k: v for k, v in scores.items() if panel[k]["num"] != base["num"]}
+        trials = accepted = raw = absent = 0
+        for donor, other in panel.items():
             if (
                 other["set"] != base["set"]
                 or other["num"] == base["num"]
@@ -40,13 +48,19 @@ def probe(cache, run, frames):
             altered = reference.copy()
             altered[925:948, 32:130] = image(other)[925:948, 32:130]
             trials += 1
-            accepted += int(clears(altered))
+            if clears(altered):
+                raw += 1
+                accepted += int(not numbers.contradicts(scores, donor))
+                absent += int(not numbers.contradicts(missing, donor))
         print(
             json.dumps(
                 {
                     "frame": i,
                     "key": key,
-                    "original": clears(reference),
+                    "original": clears(reference)
+                    and not numbers.contradicts(scores, key),
+                    "before_veto": raw,
+                    "without_original": absent,
                     "swaps": trials,
                     "cleared": accepted,
                 }

@@ -16,6 +16,7 @@ import numpy as np
 cv.setNumThreads(3)
 cv.setRNGSeed(17)
 from art_index import ArtIndex
+from number_bank import NumberBank
 from partial import TitleBank
 from rank import rank
 
@@ -228,6 +229,7 @@ def main():
                 cv.resize(gray, (W, H), interpolation=cv.INTER_AREA), 600
             )
     print(len(refs), "references")
+    numbers = NumberBank(images, panel)
     index = ArtIndex(refs, panel) if args.indexed else None
     rescue = ArtIndex(refs, panel, title_band=True) if index else None
     titles = TitleBank(images, panel) if args.partial_titles else None
@@ -249,7 +251,7 @@ def main():
             matcher.train()
         hits = fit_batch(points, matcher, refs, selected, panel)
         hits.sort(key=lambda h: -h["inliers"])
-        rows = rank(image, images, hits, panel)
+        rows = rank(image, images, hits, panel, numbers)
         if rescue and (not rows or any(r["candidate"] is None for r in rows)):
             additional = rescue.select(desc) - selected
             if additional:
@@ -257,7 +259,7 @@ def main():
                 selected.update(additional)
                 order = {k: i for i, k in enumerate(panel)}
                 hits.sort(key=lambda h: (-h["inliers"], order[h["key"]]))
-                rows = rank(image, images, hits, panel)
+                rows = rank(image, images, hits, panel, numbers)
         fallback = False
         if (
             index
@@ -268,7 +270,7 @@ def main():
             hits.extend(fit_batch(points, matcher, refs, set(refs) - selected, panel))
             order = {k: i for i, k in enumerate(panel)}
             hits.sort(key=lambda h: (-h["inliers"], order[h["key"]]))
-            rows = rank(image, images, hits, panel)
+            rows = rank(image, images, hits, panel, numbers)
         return rows, hits, selected, fallback
 
     results = []

@@ -2,6 +2,7 @@
 
 import cv2 as cv
 import numpy as np
+from number_bank import NumberBank
 
 size = (720, 1004)
 dest = np.array([[0, 0], [720, 0], [720, 1004], [0, 1004]], dtype=np.float32)
@@ -300,7 +301,8 @@ def borrowed_support(hulls, outline):
     )
 
 
-def rank(scene, refs, hits, panel):
+def rank(scene, refs, hits, panel, numbers=None):
+    numbers = numbers or NumberBank(refs, panel)
     groups = []
     for hit in hits:
         quad = np.asarray(hit["quad"], dtype=np.float32)
@@ -418,6 +420,10 @@ def rank(scene, refs, hits, panel):
                 winner = a
         if winner and (
             winner["score"] < 0.89 or min(winner["number"], winner["code"]) < 0.85
+        ):
+            winner = None
+        if winner and numbers.contradicts(
+            numbers.scores(scene, outline, winner["key"]), winner["key"]
         ):
             winner = None
         rows.append(
