@@ -16,7 +16,7 @@ def gradient(image):
 
 def blur_samples(base):
     for sigma in (1.0, 1.6, 2.2, 2.8, 3.4):
-        yield cv.GaussianBlur(base, (0, 0), sigma)
+        yield cv.GaussianBlur(base, (0, 0), sigma), sigma, None
     smooth = cv.GaussianBlur(base, (0, 0), 1.1)
     for dx in range(0, 11, 2):
         for dy in range(-6, 7, 2):
@@ -24,14 +24,15 @@ def blur_samples(base):
                 continue
             kernel = np.zeros((21, 21), np.float32)
             cv.line(kernel, (10 - dx, 10 - dy), (10 + dx, 10 + dy), 1)
-            yield cv.filter2D(smooth, -1, kernel / kernel.sum())
+            kernel = kernel / kernel.sum()
+            yield cv.filter2D(smooth, -1, kernel), 1.1, kernel
 
 
 def motion_conflict(observed, base):
     """Estimate smear on the set line alone. Never promote a weak imprint."""
     best = 0.78
     fit = None
-    for sample in blur_samples(base):
+    for sample, _, _ in blur_samples(base):
         expected = gradient(sample)
         patch = expected[68:87, 37:129]
         if patch.std() < 1:
@@ -107,21 +108,23 @@ class NumberBank:
             if v.get("frame") == "2015" and v.get("set") == edition and v.get("num")
         ]
         rows = []
+        crops = {}
         for k in keys:
-            crop = cv.resize(self.refs[k], (720, 1004))[916:960, :140]
+            crops[k] = cv.resize(self.refs[k], (720, 1004))[880:, :170].copy()
+            crop = crops[k][36:80, :140]
             for sigma in (1.0, 1.7, 2.4, 3.1):
                 rows.append(
                     gradient(cv.GaussianBlur(crop, (0, 0), sigma))[
                         13:32, 43:119
                     ].flatten()
                 )
-        return keys, normalize(np.stack(rows))
+        return keys, normalize(np.stack(rows)), crops
 
     def scores(self, scene, quad, key):
         info = self.panel.get(key, {})
         if info.get("frame") != "2015" or not info.get("set") or not info.get("num"):
             return {}
-        keys, bank = self.templates(info["set"])
+        keys, bank, _ = self.templates(info["set"])
         if len(keys) < 2:
             return {}
         dst = np.array([[0, -880], [720, -880], [720, 124], [0, 124]], dtype=np.float32)
@@ -138,7 +141,63 @@ class NumberBank:
         )
         return dict(zip(keys, values, strict=True))
 
-    def contradicts(self, scores, key):
+    def aligned_scores(self, scene, quad, key):
+        """Compare all rivals under the same blur estimated from the set alone."""
+        info = self.panel.get(key, {})
+        if info.get("frame") != "2015" or not info.get("set") or not info.get("num"):
+            return {}
+        keys, _, crops = self.templates(info["set"])
+        if len(keys) < 2:
+            return {}
+        dst = np.array([[0, -880], [720, -880], [720, 124], [0, 124]], dtype=np.float32)
+        matrix = cv.getPerspectiveTransform(np.asarray(quad, dtype=np.float32), dst)
+        obs = gradient(
+            cv.warpPerspective(scene, matrix, (170, 124), flags=cv.INTER_CUBIC)
+        )
+        # Exclude all collector pixels before convolution, including the halo.
+        anchor = crops[key].copy()
+        anchor[:68] = anchor[68]
+        best = 0.78
+        fit = None
+        for sample, sigma, kernel in blur_samples(anchor):
+            patch = gradient(sample)[70:87, 37:129]
+            if patch.std() < 1:
+                continue
+            corr = cv.matchTemplate(obs[56:101, 23:143], patch, cv.TM_CCOEFF_NORMED)
+            _, value, _, (x, y) = cv.minMaxLoc(corr)
+            if value > best:
+                best = value
+                fit = (sigma, kernel, x, y)
+        if fit is None:
+            return {}
+        sigma, kernel, x, y = fit
+        window = obs[y + 33 : y + 56, x + 26 : x + 109]
+        moves = [
+            cv.getRotationMatrix2D((80, 60), 0, z)
+            for z in (0.96, 0.98, 1.0, 1.02, 1.04)
+        ]
+        scores = {}
+        for k, crop in crops.items():
+            sample = cv.GaussianBlur(crop, (0, 0), sigma)
+            if kernel is not None:
+                sample = cv.filter2D(sample, -1, kernel)
+            strokes = gradient(sample)
+            scores[k] = max(
+                float(
+                    cv.matchTemplate(
+                        window,
+                        cv.warpAffine(strokes, m, (170, 124))[49:68, 43:120],
+                        cv.TM_CCOEFF_NORMED,
+                    ).max()
+                )
+                for m in moves
+            )
+        return scores
+
+    def aligned_conflict(self, scores, key):
+        return self.contradicts(scores, key, minimum=0.84, margin=0.015)
+
+    def contradicts(self, scores, key, *, minimum=0.88, margin=0.01):
         if key not in scores:
             return False
         num = self.panel[key]["num"].rstrip("ps")
@@ -150,4 +209,4 @@ class NumberBank:
             ),
             default=0.0,
         )
-        return rival >= 0.88 and rival > scores[key] + 0.01
+        return rival >= minimum and rival > scores[key] + margin

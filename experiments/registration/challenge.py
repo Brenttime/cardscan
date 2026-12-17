@@ -39,6 +39,8 @@ def probe(cache, run, frames):
 
         scores = numbers.scores(obs, quad, key)
         missing = {k: v for k, v in scores.items() if panel[k]["num"] != base["num"]}
+        aligned = numbers.aligned_scores(obs, quad, key)
+        aligned_missing = {k: v for k, v in aligned.items() if k in missing}
         previous = previous_missing = 0
         trials = accepted = raw = absent = 0
         for donor, other in panel.items():
@@ -53,12 +55,14 @@ def probe(cache, run, frames):
             trials += 1
             if clears(altered):
                 raw += 1
-                previous += int(not numbers.contradicts(scores, donor))
-                previous_missing += int(not numbers.contradicts(missing, donor))
                 if inconsistent_digits(obs, quad, altered):
                     continue
-                accepted += int(not numbers.contradicts(scores, donor))
-                absent += int(not numbers.contradicts(missing, donor))
+                if not numbers.contradicts(scores, donor):
+                    previous += 1
+                    accepted += int(not numbers.aligned_conflict(aligned, donor))
+                if not numbers.contradicts(missing, donor):
+                    previous_missing += 1
+                    absent += int(not numbers.aligned_conflict(aligned_missing, donor))
         print(
             json.dumps(
                 {
@@ -66,7 +70,8 @@ def probe(cache, run, frames):
                     "key": key,
                     "original": clears(reference)
                     and not numbers.contradicts(scores, key)
-                    and not inconsistent_digits(obs, quad, reference),
+                    and not inconsistent_digits(obs, quad, reference)
+                    and not numbers.aligned_conflict(aligned, key),
                     "previous": previous,
                     "previous_missing": previous_missing,
                     "before_veto": raw,

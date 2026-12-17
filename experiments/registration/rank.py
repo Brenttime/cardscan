@@ -432,6 +432,10 @@ def rank(scene, refs, hits, panel, numbers=None):
             numbers.scores(scene, outline, winner["key"]), winner["key"]
         ):
             winner = None
+        if winner and numbers.aligned_conflict(
+            numbers.aligned_scores(scene, outline, winner["key"]), winner["key"]
+        ):
+            winner = None
         rows.append(
             {
                 "center": center.tolist(),

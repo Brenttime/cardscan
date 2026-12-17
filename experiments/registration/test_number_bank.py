@@ -69,7 +69,25 @@ class NumberBankTest(unittest.TestCase):
                 cv.LINE_AA,
             )
             images[k] = image
+        for image in images.values():
+            cv.putText(
+                image,
+                "SET EN",
+                (44, 964),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                235,
+                1,
+                cv.LINE_AA,
+            )
         bank = NumberBank(images, panel)
+        observed = cv.GaussianBlur(images["a"], (0, 0), 1.6)
+        aligned = bank.aligned_scores(observed, dest, "a")
+        self.assertEqual(set(aligned), {"a", "b", "c"})
+        self.assertEqual(aligned, bank.aligned_scores(observed, dest, "b"))
+        self.assertFalse(bank.aligned_conflict(aligned, "a"))
+        self.assertTrue(bank.aligned_conflict(aligned, "b"))
+        self.assertEqual(bank.aligned_scores(np.zeros_like(observed), dest, "b"), {})
         scores = bank.scores(images["a"], dest, "b")
         self.assertEqual(set(scores), {"a", "b", "c"})
         self.assertTrue(bank.contradicts(scores, "b"))
