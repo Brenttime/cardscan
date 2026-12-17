@@ -168,6 +168,9 @@ pub struct ReadJson {
     /// Fraction of the band the sampler confirmed visible, when reported.
     #[serde(default)]
     visible: Option<f32>,
+    /// Only whole-card, optically fitted footer rows have this rectangle.
+    #[serde(default)]
+    fitted_rect: Option<[f32; 4]>,
 }
 
 /// The engine state described in the module docs.
@@ -557,7 +560,13 @@ impl Engine {
         // evidence and lets the policies answer.
         let general = proof::resolve(catalog, layout, &evidence);
         let regional = proof::resolve_regional(catalog, layout, &evidence);
-        let decision = control_decision(catalog, layout, &evidence, &general, &regional);
+        let decision = if !layout.footer_is_own()
+            && fitted_imprint(&general, reads)
+        {
+            general
+        } else {
+            control_decision(catalog, layout, &evidence, &general, &regional)
+        };
         let mut out = decision_json(catalog, key, &decision);
         out["layout"] = json!(layout.name());
         Ok(out)
@@ -589,6 +598,43 @@ fn visible_fraction(strip: &cardscan_vision::sample::Strip) -> f64 {
     let inside = strip.in_bounds.iter().filter(|pixel| **pixel != 0).count();
     f64::from(u32::try_from(inside).unwrap_or(0))
         / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
+/// A title rail or inset alone does not own a footer. A separately fitted
+/// two-line imprint on the *whole card* can support the general proof only
+/// if both independent crops of both rows literally match the proven key.
+/// Never repair a digit or a set letter by looking at candidate printings.
+fn fitted_imprint(general: &Decision, reads: &[ReadJson]) -> bool {
+    let Decision::Exact(proof) = general else { return false };
+    if reads.len() != 6 { return false; }
+    let mut sets = Vec::new();
+    let mut numbers = Vec::new();
+    for r in reads {
+        if r.kind == "title" { continue; }
+        let Some(rect @ [l, right, top, bottom]) = r.fitted_rect else { return false };
+        if r.visible != Some(1.0) || !(0.0..0.2).contains(&l) || right > 0.32
+            || !(0.04..=0.25).contains(&(right-l)) || top < 0.875 || bottom > 1.0
+            || !(0.012..=0.04).contains(&(bottom-top)) { return false; }
+        let raw = r.text.trim();
+        if r.kind == "set" {
+            let set = proof.set().to_ascii_uppercase();
+            let upper = raw.to_ascii_uppercase();
+            let Some(suffix) = upper.strip_prefix(&set) else { return false };
+            if !matches!(suffix, "" | "EN" | "·EN" | "-EN" | " EN" | "•EN") { return false; }
+            sets.push(rect);
+        } else if r.kind == "collector" && raw.bytes().all(|b| b.is_ascii_digit())
+            && raw.len() <= 5 && !raw.trim_start_matches('0').is_empty()
+            && raw.trim_start_matches('0') == proof.collector().trim_start_matches('0') {
+            numbers.push(rect);
+        } else { return false; }
+    }
+    let center = |r: &[f32;4]| (r[2]+r[3])*0.5;
+    let pair = |v: &[[f32;4]]| v.len() == 2 && v[0] != v[1]
+        && (center(&v[0])-center(&v[1])).abs() < 0.006;
+    pair(&sets) && pair(&numbers) && sets.iter().all(|s| numbers.iter().all(|n| {
+        (0.012..=0.032).contains(&(center(s)-center(n)))
+            && s[1].min(n[1]) - s[0].max(n[0]) > 0.03
+    }))
 }
 
 fn decision_json(catalog: &Catalog, key: &KeyJson, decision: &Decision) -> Value {
@@ -931,6 +977,7 @@ mod tests {
                 confidence: 0.95,
                 strip_id: request.id.clone(),
                 visible: None,
+                fitted_rect: None,
             })
             .collect()
     }
@@ -1048,6 +1095,30 @@ mod tests {
     }
 
     #[test]
+    fn independently_fitted_whole_imprint_requires_both_cuts_and_both_roles() {
+        let mut engine = Engine::new();
+        engine.load(UNIQUE, dictionary()).expect("load");
+        for layout in [Layout::Stack, Layout::Inset] {
+            let mut reads = reads_for(&key(), layout, "morbid opportunist", "le", "0233");
+            for (i, r) in reads[2..].iter_mut().enumerate() {
+                let y = if r.kind == "set" { 0.95 } else { 0.93 };
+                r.visible = Some(1.0);
+                r.fitted_rect = Some([0.04 + (i%2) as f32 * 0.005, 0.18, y, y+0.02]);
+            }
+            let decide = |rs: &[ReadJson]| engine.resolve(&key(), layout.name(), rs).expect("resolve")["kind"].clone();
+            assert_eq!(decide(&reads), "exact");
+            reads[5].text = "0234".into();
+            assert_ne!(decide(&reads), "exact");
+            reads[5].text = "0233".into();
+            reads[2].visible = Some(0.9);
+            assert_ne!(decide(&reads), "exact");
+            reads[2].visible = Some(1.0);
+            reads[2].fitted_rect = reads[3].fitted_rect;
+            assert_ne!(decide(&reads), "exact");
+        }
+    }
+
+    #[test]
     fn a_confirmed_rail_footer_still_is_never_a_proof() {
         // The general proof may name a printing from a rail footer the
         // sampler confirmed visible; this bridge does not accept that proof,
@@ -1123,6 +1194,7 @@ mod tests {
             confidence: 0.95,
             strip_id: reads[2].strip_id.clone(),
             visible: None,
+                fitted_rect: None,
         };
         let value = engine.resolve(&key(), "paper", &reads).expect("resolve");
         assert_eq!(value["kind"], "miss", "{value}");

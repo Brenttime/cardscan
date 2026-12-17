@@ -947,6 +947,9 @@ export function createRustScene({ bridge, env, rawIndex, clock, currentEpoch, is
                 // sampled, so it reports no fraction rather than an invented
                 // one, and the engine is told the field is absent.
                 ...(d.visible == null ? {} : { visible: d.visible }),
+                ...(entry.setLine && d.quadSource === 'card' && d.kind !== 'title'
+                  ? { fittedRect: entry.requests.find(r => r.stripId === d.stripId)?.rect }
+                  : {}),
               })),
             ),
           ),
