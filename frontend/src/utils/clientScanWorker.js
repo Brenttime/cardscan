@@ -43,27 +43,6 @@ ort.env.wasm.numThreads = 1;
 
 // Set from the load message: '' on the web (same origin), the user's server URL
 // in the native app, where relative paths would resolve inside the app bundle.
-// R5 memory attribution: the browser's own accounting of what THIS worker
-// holds, split by the engine it attributes it to (JS heap vs WebAssembly
-// memory vs the ONNX/ORT buffers). Returns null where the platform will not
-// attribute it, so a number is never invented; the process-tree PSS measured
-// outside the worker stays the ground measure.
-async function measureMemory() {
-  if (!self.crossOriginIsolated || typeof performance?.measureUserAgentSpecificMemory !== 'function') return null;
-  try {
-    const report = await performance.measureUserAgentSpecificMemory();
-    return {
-      bytes: report.bytes,
-      breakdown: report.breakdown.map((b) => ({
-        protocol: b.protocol,
-        types: b.types.map((t) => ({ type: t.type, bytes: t.bytes })),
-      })),
-    };
-  } catch {
-    return null;
-  }
-}
-
 let ORIGIN = '';
 const BASE = '/scan-assets/';
 const CACHE = 'scrybox-scan-assets';
@@ -93,8 +72,48 @@ async function gunzip(bytes) {
   return new Response(stream).text();
 }
 
-async function load() {
-  const t0 = performance.now();
+// Share concurrent picker / probe requests without pinning a failed load.
+function onDemand(create) {
+  let pending;
+  return () => {
+    pending ??= create().then(value => {
+      create = null; // release the closure over the downloaded bytes
+      return value;
+    }, err => {
+      pending = null;
+      throw err;
+    });
+    return pending;
+  };
+}
+
+async function detectorSession(bytes, opts) {
+  const detector = await ort.InferenceSession.create(bytes, opts);
+  if (!import.meta.env.SCAN_LAB) return detector;
+  const { cpuSession, releaseBytes } = await import('../scanlab/runtime.mjs');
+  releaseBytes(bytes);
+  return cpuSession(detector);
+}
+
+async function clientIndex(bytes) {
+  if (!import.meta.env.SCAN_LAB) return loadIndex(JSON.parse(await gunzip(bytes)));
+  const index = await (await import('../scanlab/catalog.mjs')).loadCatalog(bytes);
+  (await import('../scanlab/runtime.mjs')).releaseBytes(bytes);
+  return index;
+}
+
+function singleCardReader(env, getIndex, getDetector) {
+  let reader;
+  const get = onDemand(async () => {
+    const [index, cornelius] = await Promise.all([getIndex(), getDetector()]);
+    reader = createReader({ ...env, cornelius, index, fastSettle: !!FLAGS.fastSettle,
+      titleGate: !!FLAGS.titleGate, retroFirst: FLAGS.retroFirst ?? ort.env.wasm.numThreads >= 4 });
+    return reader;
+  });
+  return { get, reset: () => reader?.reset() };
+}
+
+async function downloadAssets(rustPair) {
   // Revalidated, not refetched: a returning phone gets a 304 and then reads
   // every asset from the Cache API.
   const manifest = await (await fetch(`${ORIGIN}${BASE}manifest.json`, { cache: 'no-cache' })).json();
@@ -112,31 +131,50 @@ async function load() {
       ? async res => (await import('../scanlab/recognizer.mjs')).readRecognizer(res)
       : null),
     cachedBytes(cache, urls[2]),
-    cachedBytes(null, '/models/cornelius.onnx'),      // HTTP-cached by detectWorker's route
+    rustPair ? null : cachedBytes(null, '/models/cornelius.onnx'),
   ]);
+  return { manifest, indexGz, recBytes, dictBytes, cornBytes };
+}
+
+async function load() {
+  const t0 = performance.now();
+  const rustPair = import.meta.env.SCAN_LAB && FLAGS.vision === 'rust' && FLAGS.identity === 'rust';
+  const { manifest, indexGz, recBytes, dictBytes, cornBytes } = await downloadAssets(rustPair);
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   const dictText = new TextDecoder().decode(dictBytes);
   const dict = buildCharset(dictText);
-  // Rust catalog inputs are captured BEFORE releaseBytes detaches the asset
-  // buffers below: the engine dump is built from the same parsed index the JS
-  // baseline consumes, so the two can never drift apart.
-  const rustWanted = import.meta.env.SCAN_LAB && (FLAGS.vision === 'rust' || FLAGS.identity === 'rust');
-  const rawIndexForRust = rustWanted ? JSON.parse(await gunzip(indexGz)) : null;
-  const [{ rec, chars }, detector, catalog] = await Promise.all([
+  // Rust scenes don't run the JS detector or use its index. Keep only the
+  // compressed snapshot for possible picker expansion or single-card probes.
+  let cornSize = 0;
+  const getDetector = onDemand(async () => {
+    const bytes = cornBytes ?? await cachedBytes(null, '/models/cornelius.onnx');
+    cornSize = bytes.length;
+    return detectorSession(bytes, opts);
+  });
+  const getIndex = onDemand(() => clientIndex(indexGz));
+  const [{ rec, sceneRec, chars }, rawIndex] = await Promise.all([
     import.meta.env.SCAN_LAB
       ? import('../scanlab/recognizer.mjs').then(m => m.createRecognizer(ort, recBytes, opts, dict))
       : ort.InferenceSession.create(recBytes, opts).then(rec => ({ rec, chars: dict })),
-    ort.InferenceSession.create(cornBytes, opts),
-    import.meta.env.SCAN_LAB
-      ? import('../scanlab/catalog.mjs').then(m => m.loadCatalog(indexGz))
-      : null,
+    rustPair ? gunzip(indexGz).then(JSON.parse) : null,
+    rustPair ? null : getDetector(),
+    rustPair ? null : getIndex(),
   ]);
-  let cornelius = detector;
-  const cornSize = cornBytes.length;
   if (import.meta.env.SCAN_LAB) {
-    const { releaseBytes, cpuSession } = await import('../scanlab/runtime.mjs');
-    cornelius = cpuSession(detector);
-    for (const bytes of [indexGz, recBytes, dictBytes, cornBytes]) releaseBytes(bytes);
+    const { releaseBytes } = await import('../scanlab/runtime.mjs');
+    for (const bytes of [recBytes, dictBytes]) releaseBytes(bytes);
+  }
+  const regionEnv = { ort, rec, chars };
+  const reader = singleCardReader(regionEnv, getIndex, getDetector);
+  const rustWanted = import.meta.env.SCAN_LAB && (FLAGS.vision === 'rust' || FLAGS.identity === 'rust');
+  const rust = rustWanted ? await initRust({ regionEnv: { ...regionEnv, rec: sceneRec ?? rec }, dictText, rawIndex }) : null;
+  let scene = null;
+  if (!rust?.scene) {
+    await reader.get();
+    if (import.meta.env.SCAN_LAB) {
+      scene = (await import('../scanlab/scene.mjs')).createScene({ ...regionEnv, index: await getIndex(),
+        diagnosticFooters: FLAGS.diagnosticFooters === true });
+    }
   }
   // Lab: pay first-inference/JIT costs during camera setup, never submit
   // a camera frame or carry results from warm-up into the reader.
@@ -144,34 +182,19 @@ async function load() {
   if (FLAGS.labWarm) {
     const start = performance.now();
     const blank = dims => new ort.Tensor('float32', new Float32Array(dims.reduce((a,b) => a*b)), dims);
-    await cornelius.run({ image: blank([1,3,384,384]) });
+    if (!rust?.scene) await (await getDetector()).run({ image: blank([1,3,384,384]) });
     await rec.run({ [rec.inputNames[0]]: blank([1,3,48,320]) });
     warmMs = Math.round(performance.now() - start);
   }
-  const index = catalog ?? loadIndex(JSON.parse(await gunzip(indexGz)));
-  const reader = createReader({ ort, cornelius, rec, chars, index, fastSettle: !!FLAGS.fastSettle, titleGate: !!FLAGS.titleGate, retroFirst: FLAGS.retroFirst ?? ort.env.wasm.numThreads >= 4 });
   // Which assets this worker actually runs, for scan telemetry: rules out a
   // stale cached index/model when live and replay disagree.
   const info = { warmMs, index: manifest.index, rec: manifest.rec, cornBytes: cornSize, threads: ort.env.wasm.numThreads, threadsOverride: THREAD_OVERRIDE, flags: FLAGS, isolated: !!self.crossOriginIsolated, simd: ort.env.wasm.simd !== false };
-  const regionEnv = { ort, rec, chars, index };
-  const scene = import.meta.env.SCAN_LAB
-    ? (await import('../scanlab/scene.mjs')).createScene({ ...regionEnv, diagnosticFooters: FLAGS.diagnosticFooters === true })
-    : null;
-  // Opt-in Rust engines (C2): when the switches ask for a Rust role, load the
-  // linked bridge glue and wire the Rust scene. Unavailability is a recorded
-  // fallback, never a silent downgrade: the JS baseline keeps serving and the
-  // read trace says why (plan §3: a fallback is never counted as the
-  // requested engine).
-  let rust = null;
-  if (rustWanted) {
-    rust = await initRust({ regionEnv, dictText, rawIndex: rawIndexForRust });
+  if (rust) {
     info.engine = rust.scene
       ? { mode: 'rust', buildId: rust.abi.build_id, catalog: rust.catalog }
       : { mode: 'js-fallback', fallback: rust.fallback };
   }
-  // Attribute what the loaded worker holds before the first frame is read.
-  info.mem = await measureMemory();
-  return { reader, scene, regionEnv, info, loadMs: Math.round(performance.now() - t0), rust };
+  return { reader, scene, regionEnv, getIndex, info, loadMs: Math.round(performance.now() - t0), rust };
 }
 
 // Load the bridge glue and wire the Rust scene, or report WHY the Rust
@@ -253,7 +276,7 @@ self.onmessage = async (e) => {
   if (type === 'reset') { pendingReset = true; return; }
   if (import.meta.env.SCAN_LAB && type === 'labPrintings') {
     try {
-      const { index } = (await readerPromise).regionEnv;
+      const index = await (await readerPromise).getIndex();
       const ids = index.byTitle[normName(e.data.name)] || [];
       const choices = ids.map(i => {
         const [scryfall_id, set_id, number] = index.printings[i];
@@ -311,7 +334,7 @@ self.onmessage = async (e) => {
     const { small, w, h } = e.data;
     try {
       if (!readerPromise) throw new Error('reader not loaded');
-      const { reader } = await readerPromise;
+      const reader = await (await readerPromise).reader.get();
       if (pendingReset) { pendingReset = false; preferRegion = true; reader.reset(); }
       const quad = await reader.probe(new Uint8ClampedArray(small), 4, w, h);
       const out = quad ? null : { ok: true, engine: 'client', frame: { width: w, height: h }, candidates: [], results: [], timings: {} };
@@ -327,9 +350,9 @@ self.onmessage = async (e) => {
   // Phase 2: the full read, reusing the corners phase 1 found for this frame.
   if (type === 'region') {
     try {
-      const { regionEnv } = await readerPromise;
+      const { regionEnv, getIndex } = await readerPromise;
       const { frame, rw, rh, width, height, ox, oy, region } = e.data;
-      const out = await recover(regionEnv, new Uint8ClampedArray(frame), width, height,
+      const out = await recover({ ...regionEnv, index: await getIndex() }, new Uint8ClampedArray(frame), width, height,
         { ...region, x: region.x - ox, y: region.y - oy }, ox, oy, { width: rw, height: rh });
       self.postMessage({ id, out });
     } catch (err) { self.postMessage({ id, error: String(err) }); }
@@ -339,7 +362,7 @@ self.onmessage = async (e) => {
     const { frame, w, h, quad, requireStill, frameId = null, guess = null } = e.data;
     try {
       if (!readerPromise) throw new Error('reader not loaded');
-      const { reader } = await readerPromise;
+      const reader = await (await readerPromise).reader.get();
       const out = await reader.read(
         { data: new Uint8ClampedArray(frame), width: w, height: h },
         null, { requireStill, quad, frameId, guess });

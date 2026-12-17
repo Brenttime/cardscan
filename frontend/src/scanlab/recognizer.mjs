@@ -115,6 +115,43 @@ export function compactPrediction(probs, indices, dict, chars) {
   return { data, dims: [batch, steps, chars.length] };
 }
 
+// Partition only on the independent batch dimension. Width (including all
+// right padding), strip order and time steps must remain exactly the same.
+// Keep >=4 rows per run: very small GEMMs can change float32 rounding.
+export async function runSceneBatch(ort, session, feeds) {
+  const name = session.inputNames[0];
+  const input = feeds[name];
+  const [batch, channels, height, width] = input.dims;
+  if (batch < 8) return session.run(feeds);
+  const stride = channels * height * width;
+  let probs, indices, steps;
+  try {
+    for (let start = 0; start < batch;) {
+      const remaining = batch - start;
+      const rows = remaining < 8 ? remaining : 4;
+      const data = input.data.subarray(start * stride, (start + rows) * stride);
+      const slice = new ort.Tensor('float32', data, [rows, channels, height, width]);
+      const out = await session.run({ [name]: slice });
+      steps ??= out[PROB].dims[1];
+      for (const t of [out[PROB], out[CLASS]]) {
+        if (!Number.isSafeInteger(steps) || steps <= 0 || t.dims.length !== 3 || t.dims[0] !== rows
+          || t.dims[1] !== steps || t.dims[2] !== 1 || t.data.length !== rows * steps) {
+          throw new Error('Invalid recognizer batch shape');
+        }
+      }
+      probs ??= new Float32Array(batch * steps);
+      indices ??= new BigInt64Array(batch * steps);
+      probs.set(out[PROB].data, start * steps);
+      indices.set(out[CLASS].data, start * steps);
+      start += rows;
+    }
+    const dims = [batch, steps, 1];
+    return { [PROB]: { data: probs, dims }, [CLASS]: { data: indices, dims } };
+  } finally {
+    input.dispose();
+  }
+}
+
 export async function createRecognizer(ort, model, opts, dict) {
   let session, reduced;
   try {
@@ -131,12 +168,17 @@ export async function createRecognizer(ort, model, opts, dict) {
   // Worker reads are serialized. Both paths decode all strips synchronously
   // before the next run, as for the reader's reusable input tensors.
   const chars = [];
-  const rec = {
+  const recognizer = (run) => ({
     inputNames: session.inputNames, outputNames: [PROB],
     async run(feeds) {
-      const result = await session.run(feeds);
+      const result = await run(feeds);
       return { [PROB]: compactPrediction(result[PROB], result[CLASS], dict, chars) };
     },
-  };
-  return { rec, chars };
+  });
+  // Compact once, after concatenation: every row in an invocation must
+  // address the same alphabet, including classes first seen in later runs.
+  const rec = recognizer(feeds => session.run(feeds));
+  const sceneRec = ort.env?.wasm?.numThreads === 4
+    ? recognizer(feeds => runSceneBatch(ort, session, feeds)) : rec;
+  return { rec, sceneRec, chars };
 }
