@@ -17,6 +17,17 @@ class ArtIndexTest(unittest.TestCase):
         refs = {k: (xy, self.vectors[i * 5 : i * 5 + 5]) for i, k in enumerate(names)}
         self.index = ArtIndex(refs, panel)
 
+    def test_title_only_rescue_preserves_siblings_and_ignores_repeats(self):
+        panel = {
+            k: {"name": v}
+            for k, v in zip(("base", "variant", "other"), ("A", "A", "B"), strict=True)
+        }
+        xy = np.array([(40, 30), (70, 33), (90, 34), (150, 36), (220, 40)], np.float32)
+        refs = {k: (xy, self.vectors[i * 5 : i * 5 + 5]) for i, k in enumerate(panel)}
+        rescue = ArtIndex(refs, panel, title_band=True)
+        self.assertEqual(rescue.select(self.vectors[:5]), {"base", "variant"})
+        self.assertEqual(rescue.select(self.vectors[[0, 1, 2, 3, 3, 3]]), set())
+
     def test_all_siblings_and_no_unrelated_print(self):
         self.assertEqual(self.index.select(self.vectors[:4]), {"base", "variant"})
         self.assertEqual(

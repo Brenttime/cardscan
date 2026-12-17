@@ -229,6 +229,7 @@ def main():
             )
     print(len(refs), "references")
     index = ArtIndex(refs, panel) if args.indexed else None
+    rescue = ArtIndex(refs, panel, title_band=True) if index else None
     titles = TitleBank(images, panel) if args.partial_titles else None
 
     def detect(image, scale):
@@ -249,6 +250,14 @@ def main():
         hits = fit_batch(points, matcher, refs, selected, panel)
         hits.sort(key=lambda h: -h["inliers"])
         rows = rank(image, images, hits, panel)
+        if rescue and (not rows or any(r["candidate"] is None for r in rows)):
+            additional = rescue.select(desc) - selected
+            if additional:
+                hits.extend(fit_batch(points, matcher, refs, additional, panel))
+                selected.update(additional)
+                order = {k: i for i, k in enumerate(panel)}
+                hits.sort(key=lambda h: (-h["inliers"], order[h["key"]]))
+                rows = rank(image, images, hits, panel)
         fallback = False
         if (
             index
