@@ -47,6 +47,21 @@ def compare(scene, reference, quad):
                 for y in (0.0, 0.5):
                     fits.append(response(1.8, z, x, y))
         best, num, code = max(fits, key=lambda fit: (min(fit[1:]) >= 0.85, fit[0]))
+    # A moving camera can smear the smaller row diagonally. Fit a single
+    # line-spread kernel to BOTH lines, never sharpen the observed pixels.
+    if 0.78 < best < 0.89 and max(num, code) > 0.89 and min(num, code) < 0.8:
+        smooth = cv.GaussianBlur(base, (0, 0), 1.1)[10:, :230]
+        for length in (8, 12, 16, 20):
+            for slope in (-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75):
+                dx, dy = length // 2, round(length * slope / 2)
+                kernel = np.zeros((23, 23), np.float32)
+                cv.line(kernel, (11 - dx, 11 - dy), (11 + dx, 11 + dy), 1)
+                ref = cv.filter2D(smooth, -1, kernel / kernel.sum())
+                a = score(ref, 54, 49, 68, 19)
+                b = score(ref, 35, 68, 79, 19)
+                _, quality, _, (x, y) = cv.minMaxLoc((a + b) * 0.5)
+                if quality > best and min(a[y, x], b[y, x]) > 0.85:
+                    best, num, code = quality, float(a[y, x]), float(b[y, x])
     # Promo emblem area near the bottom-right of the illustration.
     M = cv.getPerspectiveTransform(np.array(quad, dtype=np.float32), dest * 0.5)
     M[0] -= 283 * M[2]
@@ -134,6 +149,89 @@ def retro(scene, reference, quad):
     )
 
 
+def emblem(scene, reference, quad, position):
+    # Date stamps and promo-pack symbols occupy opposite corners. Compare
+    # texture as well as brightness so a flat obstruction cannot win.
+    x, y = position
+    transform = cv.getPerspectiveTransform(quad, dest)
+    transform[0] -= (x - 12) * transform[2]
+    transform[1] -= (y - 12) * transform[2]
+    bounds = cv.perspectiveTransform(
+        np.array([[[0, 0], [94, 0], [94, 100], [0, 100]]], dtype=np.float32),
+        np.linalg.inv(transform),
+    )[0]
+    if not np.all((bounds >= 2) & (bounds < np.array(scene.shape[::-1]) - 2)):
+        return (0.0, 0.0)
+    region = cv.warpPerspective(scene, transform, (94, 100))
+    template = cv.resize(reference, size)[y - 12 : y + 88, x - 12 : x + 82]
+
+    def detail(a):
+        a = a.astype(np.float32)
+        return a - cv.GaussianBlur(a, (0, 0), 12 if x > size[0] // 2 else 6)
+
+    def match(a, b):
+        patch = b[12:-12, 12:-12]
+        if min(a[12:-12, 12:-12].std(), patch.std()) < 1:
+            return 0.0
+        return float(cv.matchTemplate(a, patch, cv.TM_CCOEFF_NORMED).max())
+
+    return (
+        match(
+            cv.GaussianBlur(region, (0, 0), 1.2), cv.GaussianBlur(template, (0, 0), 2.5)
+        ),
+        match(detail(region), detail(cv.GaussianBlur(template, (0, 0), 1.8))),
+    )
+
+
+def stamp_choice(scene, refs, quad, panel, rivals):
+    # Only compare known siblings whose printed collector number is identical.
+    positions = {"datestamped": (60, 460), "promopack": (580, 436)}
+    categories = {}
+    for row in rivals:
+        info = panel[row["key"]]
+        tags = set(info.get("promo_types", [])) & positions.keys()
+        if len(tags) > 1:
+            return None
+        kind = next(iter(tags), None)
+        if kind in categories:
+            return None
+        categories[kind] = row
+    if None not in categories or len(categories) < 2:
+        return None
+    regular = panel[categories[None]["key"]]
+    if any(
+        panel[r["key"]]["name"] != regular["name"]
+        or panel[r["key"]]["num"].rstrip("ps") != regular["num"]
+        or panel[r["key"]]["set"] != "p" + regular["set"]
+        for tag, r in categories.items()
+        if tag
+    ):
+        return None
+    chosen = None
+    for tag, row in categories.items():
+        if not tag:
+            continue
+        base = emblem(scene, refs[categories[None]["key"]], quad, positions[tag])
+        promo = emblem(scene, refs[row["key"]], quad, positions[tag])
+
+        def beats(a, b):
+            return (
+                a[0] >= 0.78
+                and a[1] >= 0.48
+                and a[0] > b[0]
+                and a[1] > b[1]
+                and sum(a) - sum(b) > 0.25
+            )
+
+        if beats(promo, base):
+            if chosen:
+                return None
+            chosen = row
+        elif not beats(base, promo):
+            return None
+    return chosen or categories[None]
+
+
 def rank(scene, refs, hits, panel):
     groups = []
     for hit in hits:
@@ -181,12 +279,58 @@ def rank(scene, refs, hits, panel):
             }
         )
     rows = []
-    for center, options, _ in groups:
+    for center, options, outline in groups:
         options.sort(key=lambda opt: -opt["score"])
         first = options[0]
+        # Reject an unsupported alternate outline nested inside an already
+        # verified face. Retain isolated cards even with unreadable footers.
+        if not first["score"] and any(
+            other is not outline
+            and any(o["score"] >= 0.89 for o in siblings)
+            and cv.intersectConvexConvex(outline, other)[0]
+            > 0.90 * cv.contourArea(outline)
+            for _, siblings, other in groups
+        ):
+            continue
         winner = None
         rivals = [o for o in options if first["score"] - o["score"] < 0.025]
-        if len(rivals) == 1:
+        first_info = panel.get(first["key"], {})
+        family = [
+            o
+            for o in options
+            if o["title"] == first["title"]
+            and panel.get(o["key"], {}).get("num", "").rstrip("ps")
+            == first_info.get("num", "").rstrip("ps")
+        ]
+        # A failed geometric fit is not evidence that a promo is absent.
+        base_set = first_info.get("set", "")
+        if set(first_info.get("promo_types", [])) & {"datestamped", "promopack"}:
+            base_set = base_set.removeprefix("p")
+        siblings = {
+            k
+            for k, v in panel.items()
+            if v.get("name") == first["title"]
+            and v.get("num", "").rstrip("ps") == first_info.get("num", "").rstrip("ps")
+            and (
+                v.get("set") == base_set
+                or (
+                    v.get("set") == "p" + base_set
+                    and set(v.get("promo_types", [])) & {"datestamped", "promopack"}
+                )
+            )
+        }
+        if any(
+            set(panel[k].get("promo_types", [])) & {"datestamped", "promopack"}
+            for k in siblings
+        ) and not siblings.issubset({o["key"] for o in family}):
+            winner = None
+        elif len(family) > 1 and any(
+            set(panel[o["key"]].get("promo_types", [])) & {"datestamped", "promopack"}
+            for o in family
+        ):
+            if all(r in family for r in rivals):
+                winner = stamp_choice(scene, refs, outline, panel, family)
+        elif len(rivals) == 1:
             winner = first
         elif len({panel[o["key"]]["set"] for o in rivals}) == 1:
             # Identical set letters do not distinguish variants. Require a

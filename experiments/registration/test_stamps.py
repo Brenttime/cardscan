@@ -1,0 +1,56 @@
+"""Generated stamp controls, no camera frames or catalog artwork."""
+
+import unittest
+
+import cv2 as cv
+import numpy as np
+from rank import dest, rank, size
+
+
+class StampTest(unittest.TestCase):
+    def setUp(self):
+        base = cv.resize(
+            np.random.default_rng(72).integers(25, 110, (251, 180), dtype=np.uint8),
+            size,
+        )
+        self.panel = {}
+        self.refs = {}
+        self.hits = []
+        for suffix, tag, x in [
+            ("", None, 0),
+            ("s", "datestamped", 60),
+            ("p", "promopack", 580),
+        ]:
+            key = "11" + suffix
+            self.panel[key] = {
+                "num": key,
+                "name": "Test",
+                "set": "ptest" if tag else "test",
+                "promo_types": [tag] if tag else [],
+            }
+            self.refs[key] = base.copy()
+            if tag:
+                cv.circle(self.refs[key], (x + 35, 490), 20, 240, 8)
+            self.hits.append({"quad": dest.tolist(), "key": key, "title": "Test"})
+
+    def choose(self, scene):
+        rows = rank(
+            cv.GaussianBlur(scene, (0, 0), 1.8), self.refs, self.hits, self.panel
+        )
+        self.assertEqual(len(rows), 1)
+        return rows[0]["candidate"]
+
+    def test_regular_and_two_distinct_promo_positions(self):
+        for key, image in self.refs.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.choose(image), key)
+
+    def test_hidden_or_missing_competitor_is_not_regular(self):
+        scene = self.refs["11"].copy()
+        scene[422:556, 38:150] = 80
+        self.assertIsNone(self.choose(scene))
+        self.hits.pop()
+        self.assertIsNone(self.choose(self.refs["11"]))
+
+    def test_conflicting_stamps(self):
+        self.assertIsNone(self.choose(np.maximum(self.refs["11s"], self.refs["11p"])))
