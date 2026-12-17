@@ -4,7 +4,7 @@ import unittest
 
 import cv2 as cv
 import numpy as np
-from rank import dest, rank, size
+from rank import dest, rank, size, stamp_center
 
 
 class StampTest(unittest.TestCase):
@@ -54,3 +54,14 @@ class StampTest(unittest.TestCase):
 
     def test_conflicting_stamps(self):
         self.assertIsNone(self.choose(np.maximum(self.refs["11s"], self.refs["11p"])))
+
+    def test_raised_symbol_cannot_be_decided_by_uncovered_border(self):
+        promo = self.refs["11"].copy()
+        cv.circle(promo, (615, 424), 21, 240, 9)
+        self.refs["11p"] = promo
+        x, y = stamp_center(self.refs["11"], promo)
+        self.assertLess(y, 410)
+        for k in ("11", "11p"):
+            view = self.refs[k].copy()
+            view[y + 8 : y + 68, x + 8 : x + 62] = 100
+            self.assertIsNone(self.choose(view))

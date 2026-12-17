@@ -149,7 +149,16 @@ def retro(scene, reference, quad):
     )
 
 
-def emblem(scene, reference, quad, position):
+def stamp_center(base, promo):
+    diff = cv.absdiff(cv.resize(base, size), cv.resize(promo, size)).astype(np.float32)
+    response = cv.boxFilter(diff, -1, (46, 62))
+    _, strength, _, (x, y) = cv.minMaxLoc(response[400:490, 600:632])
+    if strength < 12:
+        return None
+    return x + 600 - 35, y + 400 - 38
+
+
+def emblem(scene, reference, quad, position, inset=0):
     # Date stamps and promo-pack symbols occupy opposite corners. Compare
     # texture as well as brightness so a flat obstruction cannot win.
     x, y = position
@@ -170,10 +179,15 @@ def emblem(scene, reference, quad, position):
         return a - cv.GaussianBlur(a, (0, 0), 12 if x > size[0] // 2 else 6)
 
     def match(a, b):
-        patch = b[12:-12, 12:-12]
-        if min(a[12:-12, 12:-12].std(), patch.std()) < 1:
+        pad = 12 + inset
+        patch = b[pad:-pad, pad:-pad]
+        if min(a[pad:-pad, pad:-pad].std(), patch.std()) < 1:
             return 0.0
-        return float(cv.matchTemplate(a, patch, cv.TM_CCOEFF_NORMED).max())
+        return float(
+            cv.matchTemplate(
+                a[inset : 100 - inset, inset : 94 - inset], patch, cv.TM_CCOEFF_NORMED
+            ).max()
+        )
 
     return (
         match(
@@ -223,6 +237,27 @@ def stamp_choice(scene, refs, quad, panel, rivals):
                 and sum(a) - sum(b) > 0.25
             )
 
+        # The pack symbol can move above the type line. Locate its core
+        # from sibling references, never by searching for a favorable scene fit.
+        if tag == "promopack":
+            regular_image = refs[categories[None]["key"]]
+            promo_image = refs[row["key"]]
+            position = stamp_center(regular_image, promo_image)
+            if position is not None:
+                local_base = emblem(scene, regular_image, quad, position, 12)
+                local_promo = emblem(scene, promo_image, quad, position, 12)
+                # Both the original neighborhood and the stamp itself must
+                # contain texture and favor the same sibling in both channels.
+                differences = [
+                    a - b
+                    for a, b in zip(base + local_base, promo + local_promo, strict=True)
+                ]
+                if not (min(differences) > 0 or max(differences) < 0):
+                    return None
+                if min(max(local_base), max(local_promo)) <= 0:
+                    return None
+                if not beats(base, promo) and not beats(promo, base):
+                    base, promo = local_base, local_promo
         if beats(promo, base):
             if chosen:
                 return None
