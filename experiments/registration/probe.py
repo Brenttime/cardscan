@@ -3,6 +3,7 @@
 import argparse
 import json
 import time
+from itertools import combinations, pairwise
 from pathlib import Path
 
 import cv2 as cv
@@ -27,18 +28,58 @@ def features(img, limit):
 
 
 def register(target, candidates, query):
-    matches = [
-        (a.queryIdx, a.trainIdx)
-        for a, b in candidates
-        if a.distance < 0.78 * b.distance
-    ]
+    # Repeated cards can tie for nearest. Require the whole leading set
+    # to beat the next neighbor, and never count a local tie as copies.
+    strict = []
+    matches = []
+    for neighbors in candidates:
+        for n, (a, b) in enumerate(pairwise(neighbors), 1):
+            if a.distance >= 0.78 * b.distance:
+                continue
+            if n == 1:
+                strict.append((a.queryIdx, a.trainIdx))
+            leading = neighbors[:n]
+            # About one minimum-size card apart in frame coordinates.
+            if all(
+                np.linalg.norm(target[m.trainIdx] - target[p.trainIdx]) >= 120
+                for m, p in combinations(leading, 2)
+            ):
+                matches.extend((m.queryIdx, m.trainIdx) for m in leading)
+            break
+
+    # Only use ambiguous matches if they support multiple valid outlines.
+    if len(matches) >= 16 and len(matches) > len(strict):
+        hits = list(fit_instances(target, matches, query))
+        if len(hits) >= 2:
+            return hits
+    return list(fit_instances(target, strict, query))
+
+
+def fit_instances(target, matches, query):
     if len(matches) < 8:
         return
     src, dst = np.array(matches, dtype=np.int32).T
-    mat, mask = cv.findHomography(query[src], target[dst], cv.RANSAC, 4)
-    if mat is None or mask.sum() < 8:
-        return
-    inside = query[src[mask.ravel() > 0]]
+    while len(src) >= 8:
+        # Bound repeated fits on background matches after each copy is removed.
+        mat, mask = cv.findHomography(
+            query[src], target[dst], cv.RANSAC, 4, maxIters=300
+        )
+        if mat is None or mask.sum() < 8:
+            return
+        keep = mask.ravel() == 0
+        hit = outline(mat, query[src[~keep]])
+        if hit:
+            yield hit
+            # Peel this footprint, not the reference features: the same
+            # feature can still support a different physical copy.
+            quad = np.float32(hit["quad"])
+            keep &= [
+                cv.pointPolygonTest(quad, tuple(p), False) < 0 for p in target[dst]
+            ]
+        src, dst = src[keep], dst[keep]
+
+
+def outline(mat, inside):
     coverage = cv.contourArea(cv.convexHull(inside)) / (W * H)
     quad = cv.perspectiveTransform(corners[None], mat)[0]
     if (
@@ -53,12 +94,12 @@ def register(target, candidates, query):
     # a small shared art patch. Require better support for that perspective.
     unit = edges / sides[:, None]
     cosines = (unit * np.roll(unit, 1, axis=0)).sum(axis=1)
-    if mask.sum() < 16 and np.max(np.abs(cosines)) > 0.45:
+    if len(inside) < 16 and np.max(np.abs(cosines)) > 0.45:
         return
     if max(sides / np.roll(sides, 2)) > 1.4 or not 0.5 < sides[0] / sides[1] < 0.95:
         return
     return {
-        "inliers": int(mask.sum()),
+        "inliers": len(inside),
         "coverage": round(coverage, 3),
         "quad": quad.round(1).tolist(),
     }
@@ -89,10 +130,10 @@ def main():
         if image is None:
             raise ValueError(f"Unreadable frame: {path}")
         start = time.perf_counter()
-        points, desc = features(
-            cv.resize(image, None, fx=0.625, fy=0.625, interpolation=cv.INTER_AREA),
-            9000,
-        )
+        scaled = cv.resize(image, None, fx=0.625, fy=0.625, interpolation=cv.INTER_AREA)
+        # Maintain feature density on larger scenes instead of starving
+        # weaker copies when other cards consume the global SIFT budget.
+        points, desc = features(scaled, max(9000, scaled.size // 160))
         points /= 0.625
         matcher = cv.FlannBasedMatcher({"algorithm": 1, "trees": 2}, {"checks": 16})
         hits = []
@@ -100,8 +141,7 @@ def main():
             matcher.add([desc])
             matcher.train()
             for k, (query, vectors) in refs.items():
-                hit = register(points, matcher.knnMatch(vectors, k=2), query)
-                if hit:
+                for hit in register(points, matcher.knnMatch(vectors, k=5), query):
                     hits.append(dict(key=k, title=panel[k]["name"], **hit))
         hits.sort(key=lambda h: -h["inliers"])
         rows = rank(image, images, hits, panel)
