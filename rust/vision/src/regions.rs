@@ -176,37 +176,41 @@ fn normalize(level: &Level) -> Level {
     const GAIN: f64 = 4.0;
     let (w, h) = (level.w, level.h);
     let r = (w.min(h) / 48).clamp(2, 32);
-    // Separable box blur over a clamped-edge prefix sum, each window mean in
-    // f64: the horizontal pass into `hs`, the vertical pass into `bg`.
-    let mut hs = vec![0f64; w * h];
+    // Preserve the original two prefix sums, including the order of f64
+    // operations. Only the two vertical prefixes bracketing a window are
+    // needed; keep enough rows that the earlier one cannot be overwritten.
+    let rows = 2 * r + 2;
+    let mut ring = vec![0f64; rows * w];
+    let mut pre = vec![0u32; w + 1];
+    let mut pixels = vec![0u8; w * h];
     for y in 0..h {
         let row = y * w;
-        let mut pre = vec![0f64; w + 1];
         for x in 0..w {
-            pre[x + 1] = pre[x] + f64::from(level.pixels[row + x]);
+            pre[x + 1] = pre[x] + u32::from(level.pixels[row + x]);
         }
+        let prev = y % rows * w;
+        let next = (y + 1) % rows * w;
         for x in 0..w {
             let lo = x.saturating_sub(r);
             let hi = (x + r).min(w - 1);
-            hs[row + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+            let mean = f64::from(pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+            ring[next + x] = ring[prev + x] + mean;
         }
-    }
-    let mut bg = vec![0f64; w * h];
-    for x in 0..w {
-        let mut pre = vec![0f64; h + 1];
-        for y in 0..h {
-            pre[y + 1] = pre[y] + hs[y * w + x];
+        if y < r && y + 1 < h {
+            continue;
         }
-        for y in 0..h {
-            let lo = y.saturating_sub(r);
-            let hi = (y + r).min(h - 1);
-            bg[y * w + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+        // Flush the shortened windows at the lower edge with the last prefix.
+        let end = if y + 1 == h { h } else { y + 1 - r };
+        for out in y.saturating_sub(r)..end {
+            let lo = out.saturating_sub(r);
+            let base = lo % rows * w;
+            for x in 0..w {
+                let bg = (ring[next + x] - ring[base + x]) / (y + 1 - lo) as f64;
+                let i = out * w + x;
+                let v = MID + (f64::from(level.pixels[i]) - bg) * GAIN;
+                pixels[i] = v.clamp(0.0, 255.0) as u32 as u8;
+            }
         }
-    }
-    let mut pixels = vec![0u8; w * h];
-    for (i, px) in level.pixels.iter().enumerate() {
-        let v = MID + (f64::from(*px) - bg[i]) * GAIN;
-        pixels[i] = v.clamp(0.0, 255.0) as u32 as u8;
     }
     Level {
         pixels,
@@ -610,6 +614,12 @@ fn select_all(frame: &FrameView<'_>) -> Vec<Selected> {
     // card. Tracing the unstepped level restores the rim; the radius divisor
     // in `normalize` is chosen so the background window stays narrower than
     // the smallest card the detector accepts.
+    // At step one the normalized level is already the full frame.
+    if level.step == 1 || selected.len() >= 12 {
+        return selected;
+    }
+    drop(norm);
+    drop(level);
     let fine = reduce_at(frame, 1);
     push_new(&mut selected, select(&normalize(&fine)));
     selected
@@ -826,6 +836,53 @@ mod tests {
             height: h,
             stride_bytes: w as usize * 4,
             format: PixelFormat::Rgba8,
+        }
+    }
+
+    #[test]
+    fn streamed_background_agrees_with_two_full_prefix_planes() {
+        fn original(level: &Level) -> Vec<u8> {
+            const MID: f64 = 128.0;
+            const GAIN: f64 = 4.0;
+            let (w, h) = (level.w, level.h);
+            let r = (w.min(h) / 48).clamp(2, 32);
+            // Separable box blur over a clamped-edge prefix sum, each window mean in
+            // f64: the horizontal pass into `hs`, the vertical pass into `bg`.
+            let mut hs = vec![0f64; w * h];
+            for y in 0..h {
+                let row = y * w;
+                let mut pre = vec![0f64; w + 1];
+                for x in 0..w {
+                    pre[x + 1] = pre[x] + f64::from(level.pixels[row + x]);
+                }
+                for x in 0..w {
+                    let lo = x.saturating_sub(r);
+                    let hi = (x + r).min(w - 1);
+                    hs[row + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+                }
+            }
+            let mut bg = vec![0f64; w * h];
+            for x in 0..w {
+                let mut pre = vec![0f64; h + 1];
+                for y in 0..h {
+                    pre[y + 1] = pre[y] + hs[y * w + x];
+                }
+                for y in 0..h {
+                    let lo = y.saturating_sub(r);
+                    let hi = (y + r).min(h - 1);
+                    bg[y * w + x] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1) as f64;
+                }
+            }
+            let mut pixels = vec![0u8; w * h];
+            for (i, px) in level.pixels.iter().enumerate() {
+                let v = MID + (f64::from(*px) - bg[i]) * GAIN;
+                pixels[i] = v.clamp(0.0, 255.0) as u32 as u8;
+            }
+            pixels
+        }
+        for (w, h) in [(1,1), (4,2), (27,31), (319,221), (721,1281), (1537,1551)] {
+            let level = Level { w,h,step:1,pixels:(0..w*h).map(|i| ((i*19 ^ i/31) % 256) as u8).collect() };
+            assert_eq!(normalize(&level).pixels, original(&level));
         }
     }
 
